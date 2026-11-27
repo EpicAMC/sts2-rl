@@ -149,14 +149,15 @@ class TestWitherCardParity:
 
 
 class TestNewCardPoolMembership:
-    """C# pools: NotYet in IroncladCardPool, Scare in SilentCardPool,
-    Wither in StatusCardPool."""
+    """C# pools: NotYet in IroncladCardPool, Sidestep in SilentCardPool,
+    Wither in StatusCardPool. Scare left the Silent pool in 0.111.1."""
 
     def test_not_yet_in_ironclad_pool(self):
         assert CardId.NOT_YET in IRONCLAD_CARD_POOL
 
-    def test_scare_in_silent_pool(self):
-        assert CardId.SCARE in SILENT_CARD_POOL
+    def test_sidestep_in_silent_pool(self):
+        assert CardId.SIDESTEP in SILENT_CARD_POOL
+        assert CardId.SCARE not in SILENT_CARD_POOL
 
     def test_wither_in_status_pool(self):
         assert CardId.WITHER in STATUS_CARD_POOL

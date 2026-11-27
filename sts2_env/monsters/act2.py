@@ -642,13 +642,13 @@ def create_bowlbug_silk(rng: Rng, ascension_level: int = 0) -> tuple[Creature, M
     return creature, MonsterAI(states, BOWLBUG_SILK_TOXIC_SPIT_MOVE)
 
 
-# ---- Exoskeleton (HP 24-28 / 25-29 asc) ----
+# ---- Exoskeleton (HP 24-28 / 26-30 asc) ----
 
 EXOSKELETON_MONSTER_ID = "EXOSKELETON"
 EXOSKELETON_BASE_MIN_HP = 24
 EXOSKELETON_BASE_MAX_HP = 28
-EXOSKELETON_TOUGH_MIN_HP = 25
-EXOSKELETON_TOUGH_MAX_HP = 29
+EXOSKELETON_TOUGH_MIN_HP = 26
+EXOSKELETON_TOUGH_MAX_HP = 30
 EXOSKELETON_SKITTER_DAMAGE = 1
 EXOSKELETON_BASE_SKITTER_HITS = 3
 EXOSKELETON_DEADLY_SKITTER_HITS = 4
@@ -1075,7 +1075,13 @@ def create_louse_progenitor(rng: Rng, ascension_level: int = 0) -> tuple[Creatur
             LOUSE_PROGENITOR_BASE_CURL_BLOCK,
         )
         _gain_block(creature, curl_block, combat)
-        creature.apply_power(PowerId.STRENGTH, LOUSE_PROGENITOR_GROW_STRENGTH)
+        grow_strength = _ascension_value(
+            _combat_ascension_level(combat),
+            DEADLY_ENEMIES_ASCENSION_LEVEL,
+            7,
+            LOUSE_PROGENITOR_GROW_STRENGTH,
+        )
+        creature.apply_power(PowerId.STRENGTH, grow_strength)
 
     def pounce(combat: CombatState) -> None:
         pounce_dmg = _ascension_value(
@@ -1987,7 +1993,7 @@ def create_decimillipede_segment_back(
 
 ENTOMANCER_MONSTER_ID = "ENTOMANCER"
 ENTOMANCER_BASE_HP = 145
-ENTOMANCER_TOUGH_HP = 155
+ENTOMANCER_TOUGH_HP = 165
 ENTOMANCER_BASE_SPEAR_DAMAGE = 18
 ENTOMANCER_DEADLY_SPEAR_DAMAGE = 20
 ENTOMANCER_BASE_BEES_DAMAGE = 3
@@ -2038,11 +2044,13 @@ def create_entomancer(rng: Rng, ascension_level: int = 0) -> tuple[Creature, Mon
         _deal_damage_to_player(combat, creature, spear_dmg)
 
     def pheromone_spit(combat: CombatState) -> None:
-        if creature.get_power_amount(PowerId.PERSONAL_HIVE) < ENTOMANCER_PERSONAL_HIVE_THRESHOLD:
+        # Missing hive, or hive already at the cap, grants 2 Strength only.
+        hive_amount = creature.get_power_amount(PowerId.PERSONAL_HIVE)
+        if not creature.has_power(PowerId.PERSONAL_HIVE) or hive_amount >= ENTOMANCER_PERSONAL_HIVE_THRESHOLD:
+            creature.apply_power(PowerId.STRENGTH, ENTOMANCER_MAX_HIVE_STRENGTH_GAIN)
+        else:
             creature.apply_power(PowerId.PERSONAL_HIVE, ENTOMANCER_PHEROMONE_HIVE_GAIN)
             creature.apply_power(PowerId.STRENGTH, ENTOMANCER_PHEROMONE_STRENGTH_GAIN)
-        else:
-            creature.apply_power(PowerId.STRENGTH, ENTOMANCER_MAX_HIVE_STRENGTH_GAIN)
 
     spear_intent_damage = _ascension_value(
         ascension_level,

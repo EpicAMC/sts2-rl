@@ -131,6 +131,7 @@
         <Exec Command="&quot;$(GodotPath)&quot; --headless --export-pack &quot;BasicExport&quot; &quot;$(ModsPath)$(MSBuildProjectName)/$(MSBuildProjectName).pck&quot;"
               EnvironmentVariables="IsInnerGodotExport=true;MSBUILDDISABLENODEREUSE=1"
               ContinueOnError="WarnAndContinue"/>
+        <Exec Command="&quot;$(MSBuildProjectDirectory)\..\.venv\Scripts\python.exe&quot; &quot;$(MSBuildProjectDirectory)\trim_pck.py&quot; &quot;$(MSBuildProjectDirectory)\mod_manifest.json&quot; &quot;$(ModsPath)$(MSBuildProjectName)/$(MSBuildProjectName).pck&quot;" />
     </Target>
 
     <Target Name="GodotExportSkipped" AfterTargets="Build;Publish" Condition="'$(GodotPath)' == '' or !Exists('$(GodotPath)')">

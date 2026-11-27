@@ -71,6 +71,7 @@ SILENT_FACTORY_UPGRADE_CARD_IDS = (
     CardId.SHADOWMELD,
     CardId.SHADOW_STEP,
     CardId.SKEWER,
+    CardId.SIDESTEP,
     CardId.SLICE,
     CardId.SNAKEBITE,
     CardId.SNEAKY_CARD,

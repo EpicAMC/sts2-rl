@@ -387,16 +387,22 @@ class TestNecrobinderParity:
         souls = [card for card in combat.draw_pile if card.card_id == CardId.SOUL]
         assert len(souls) == 2
 
-    def test_eidolon_exhausts_hand_and_grants_intangible_at_threshold(self):
-        """Matches Eidolon.cs: exhaust the hand, then grant Intangible if 9+ cards were exhausted."""
+    def test_eidolon_autoplays_ethereal_cards_from_the_exhaust_pile(self):
+        """Matches Eidolon.cs: autoplay ethereal, playable cards in the exhaust pile."""
         combat = _make_combat()
-        combat.hand = [make_eidolon()] + [make_strike_ironclad() for _ in range(9)]
+        enemy = combat.enemies[0]
+        starting_hp = enemy.current_hp
+        ethereal = make_strike_ironclad()
+        ethereal.keywords = frozenset(set(ethereal.keywords) | {"ethereal"})
+        plain = make_strike_ironclad()
+        combat.exhaust_pile = [ethereal, plain]
+        combat.hand = [make_eidolon()]
         combat.energy = 2
 
         assert combat.play_card(0)
-        assert len(combat.hand) == 0
-        assert len(combat.exhaust_pile) >= 9
-        assert combat.player.get_power_amount(PowerId.INTANGIBLE) == 1
+        assert plain in combat.exhaust_pile
+        assert ethereal not in combat.exhaust_pile
+        assert enemy.current_hp < starting_hp
 
     def test_protector_scales_damage_with_owner_osty_max_hp(self):
         """Matches Protector.cs: damage is based on the owner's live Osty max HP."""

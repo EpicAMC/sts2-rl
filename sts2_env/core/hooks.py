@@ -747,6 +747,10 @@ def should_take_extra_turn(combat: CombatState) -> bool:
         result = relic.should_take_extra_turn(owner, combat)
         if result is True:
             return True
+    for owner, power in _iter_power_listeners(combat):
+        result = power.should_take_extra_turn(owner, combat)
+        if result is True:
+            return True
     return False
 
 
@@ -1112,3 +1116,6 @@ def fire_after_taking_extra_turn(combat: CombatState) -> None:
     for owner, relic in _iter_relic_listeners(combat):
         if relic.should_take_extra_turn(owner, combat):
             relic.after_taking_extra_turn(owner, combat)
+    for owner, power in _iter_power_listeners(combat):
+        if power.should_take_extra_turn(owner, combat):
+            power.after_taking_extra_turn(owner, combat)

@@ -491,6 +491,17 @@ class PowerId(Enum):
     FREE_POWER = auto()
     # Generic placeholder
     GENERIC = auto()
+    # 0.111.1
+    AMBERGRIS = auto()
+    CACOPHONY = auto()
+    CONCOCT = auto()
+    FADE = auto()
+    HIBERNATE = auto()
+    HYPERBEAM_FOCUS_DOWN = auto()
+    IMITATION_LEARNING = auto()
+    ONE_FOR_ALL = auto()
+    SOULBOUND = auto()
+    UNDERWORLD = auto()
 
 
 class CardId(Enum):
@@ -1124,3 +1135,25 @@ class CardId(Enum):
     DEPRECATED_CARD = auto()
 
     GENERIC = auto()
+
+    # 0.111.1 cards. Multiplayer-only entries stay in their pools and are
+    # filtered out of single-player rewards by CardMultiplayerConstraint.
+    SIDESTEP = auto()
+    BLADE_SYMPHONY = auto()
+    CONCOCT = auto()
+    FADE = auto()
+    BLAZE = auto()
+    MIDNIGHT = auto()
+    OUTRAGE = auto()
+    HIBERNATE = auto()
+    IMITATION_LEARNING = auto()
+    ONE_FOR_ALL = auto()
+    CACOPHONY = auto()
+    SOULBOUND = auto()
+    UNDERWORLD = auto()
+    CONSTELLATION = auto()
+    PLOT = auto()
+    TUTOR = auto()
+    THE_BALL = auto()
+    ABUNDANCE = auto()
+    DOWSING = auto()

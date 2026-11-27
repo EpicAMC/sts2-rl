@@ -80,7 +80,7 @@ def test_card_generation_filters_multiplayer_constraints_like_reference():
     assert CardId.STRATAGEM in singleplayer_colorless
     assert CardId.STRATAGEM in multiplayer_colorless
     assert CardId.WELL_LAID_PLANS in singleplayer_silent
-    assert CardId.WELL_LAID_PLANS not in multiplayer_silent
+    assert CardId.WELL_LAID_PLANS in multiplayer_silent
 
 
 def test_basic_strike_transform_excludes_only_basic_strike_defend_candidates():

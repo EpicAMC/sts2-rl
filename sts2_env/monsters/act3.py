@@ -250,8 +250,8 @@ AXEBOT_TOUGH_MAX_HP = 86
 AXEBOT_ONE_TWO_REPEAT = 2
 AXEBOT_BASE_BOOT_UP_BLOCK = 10
 AXEBOT_DEADLY_BOOT_UP_BLOCK = 15
-AXEBOT_BASE_ONE_TWO_DAMAGE = 9
-AXEBOT_DEADLY_ONE_TWO_DAMAGE = 10
+AXEBOT_BASE_ONE_TWO_DAMAGE = 10
+AXEBOT_DEADLY_ONE_TWO_DAMAGE = 11
 AXEBOT_BASE_BOOT_UP_STR_GAIN = 3
 AXEBOT_DEADLY_BOOT_UP_STR_GAIN = 4
 AXEBOT_BASE_HAMMER_UPPERCUT_DAMAGE = 12
@@ -280,9 +280,12 @@ def create_axebot(
         AXEBOT_TOUGH_MAX_HP,
         AXEBOT_BASE_MAX_HP,
     )
+    effective_stock = AXEBOT_DEFAULT_STOCK_AMOUNT if stock_amount is None else stock_amount
+    respawn_bonus = (2 - effective_stock) * 10
+    min_hp += respawn_bonus
+    max_hp += respawn_bonus
     hp = rng.next_int(min_hp, max_hp)
     creature = Creature(max_hp=hp, monster_id=AXEBOT_MONSTER_ID)
-    effective_stock = AXEBOT_DEFAULT_STOCK_AMOUNT if stock_amount is None else stock_amount
 
     def boot_up(combat: CombatState) -> None:
         # C# Axebot.BootUpMove (Axebot.cs:101-108): block + Strength gated by
@@ -940,7 +943,13 @@ def create_globe_head(rng: Rng, ascension_level: int = 0) -> tuple[Creature, Mon
         ),
     }
 
-    creature.apply_power(PowerId.GALVANIC, GLOBE_HEAD_GALVANIC_AMOUNT)
+    galvanic_amount = _ascension_value(
+        ascension_level,
+        DEADLY_ENEMIES_ASCENSION_LEVEL,
+        8,
+        GLOBE_HEAD_GALVANIC_AMOUNT,
+    )
+    creature.apply_power(PowerId.GALVANIC, galvanic_amount)
     return creature, MonsterAI(states, GLOBE_HEAD_SHOCKING_SLAP_MOVE)
 
 
@@ -1352,6 +1361,8 @@ MECHA_KNIGHT_BASE_HEAVY_CLEAVE_DAMAGE = 35
 MECHA_KNIGHT_DEADLY_HEAVY_CLEAVE_DAMAGE = 40
 MECHA_KNIGHT_WINDUP_BLOCK = 15
 MECHA_KNIGHT_FLAMETHROWER_BURNS = 4
+MECHA_KNIGHT_BASE_FLAMETHROWER_DAMAGE = 8
+MECHA_KNIGHT_DEADLY_FLAMETHROWER_DAMAGE = 12
 MECHA_KNIGHT_WINDUP_STRENGTH = 5
 MECHA_KNIGHT_ARTIFACT = 3
 MECHA_KNIGHT_CHARGE_MOVE = "CHARGE_MOVE"
@@ -1733,6 +1744,13 @@ def create_mecha_knight(rng: Rng, ascension_level: int = 0) -> tuple[Creature, M
         _deal_damage_to_player(combat, creature, charge_dmg)
 
     def flamethrower(combat: CombatState) -> None:
+        flamethrower_dmg = _ascension_value(
+            _combat_ascension_level(combat),
+            DEADLY_ENEMIES_ASCENSION_LEVEL,
+            MECHA_KNIGHT_DEADLY_FLAMETHROWER_DAMAGE,
+            MECHA_KNIGHT_BASE_FLAMETHROWER_DAMAGE,
+        )
+        _deal_damage_to_player(combat, creature, flamethrower_dmg)
         for target in living_player_targets(combat):
             for _ in range(MECHA_KNIGHT_FLAMETHROWER_BURNS):
                 combat.add_generated_card_to_creature_hand(
@@ -1777,7 +1795,17 @@ def create_mecha_knight(rng: Rng, ascension_level: int = 0) -> tuple[Creature, M
         MECHA_KNIGHT_FLAMETHROWER_MOVE: MoveState(
             MECHA_KNIGHT_FLAMETHROWER_MOVE,
             flamethrower,
-            [status_intent()],
+            [
+                attack_intent(
+                    _ascension_value(
+                        ascension_level,
+                        DEADLY_ENEMIES_ASCENSION_LEVEL,
+                        MECHA_KNIGHT_DEADLY_FLAMETHROWER_DAMAGE,
+                        MECHA_KNIGHT_BASE_FLAMETHROWER_DAMAGE,
+                    )
+                ),
+                status_intent(),
+            ],
             follow_up_id=MECHA_KNIGHT_WINDUP_MOVE,
         ),
         MECHA_KNIGHT_WINDUP_MOVE: MoveState(

@@ -38,7 +38,7 @@ from sts2_env.core.combat import CombatState
 
 BURN_DAMAGE = 2
 DECAY_DAMAGE = 2
-BRIGHTEST_FLAME_MAX_HP = 1
+BRIGHTEST_FLAME_MAX_HP = 2
 GUILTY_MAX_COMBATS = 5
 SOVEREIGN_BLADE_BASE_DAMAGE = 10
 
@@ -545,7 +545,7 @@ def make_maul(upgraded: bool = False) -> CardInstance:
         card_id=CardId.MAUL, cost=1, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.ANCIENT,
         base_damage=6 if upgraded else 5, upgraded=upgraded,
-        effect_vars={"increase": 2 if upgraded else 1},
+        effect_vars={"increase": 3 if upgraded else 2},
         instance_id=_get_next_id(),
     )
 
@@ -610,7 +610,7 @@ def make_relax(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.RELAX, cost=3, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.ANCIENT,
-        base_block=17 if upgraded else 15, upgraded=upgraded,
+        base_block=18 if upgraded else 16, upgraded=upgraded,
         keywords=frozenset({"exhaust"}),
         effect_vars={
             "cards": 3 if upgraded else 2,
@@ -629,7 +629,7 @@ def whistle_effect(card: CardInstance, combat: CombatState, target: Creature | N
 
 def make_whistle(upgraded: bool = False) -> CardInstance:
     return CardInstance(
-        card_id=CardId.WHISTLE, cost=3, card_type=CardType.ATTACK,
+        card_id=CardId.WHISTLE, cost=2, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.ANCIENT,
         base_damage=44 if upgraded else 33, upgraded=upgraded,
         keywords=frozenset({"exhaust"}), instance_id=_get_next_id(),
@@ -1095,11 +1095,8 @@ def make_toric_toughness(upgraded: bool = False) -> CardInstance:
 
 @register_effect(CardId.FUEL)
 def fuel_effect(card: CardInstance, combat: CombatState, target: Creature | None) -> None:
-    cards = card.effect_vars.get("cards", 1)
-    energy = card.effect_vars.get("energy", 1)
     owner = _owner(card, combat)
-    combat.gain_energy(owner, energy)
-    combat._draw_cards(cards)
+    combat.gain_energy(owner, card.effect_vars.get("energy", 1))
 
 
 def make_fuel(upgraded: bool = False) -> CardInstance:
@@ -1107,7 +1104,7 @@ def make_fuel(upgraded: bool = False) -> CardInstance:
         card_id=CardId.FUEL, cost=0, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.STATUS,
         upgraded=upgraded, keywords=frozenset({"exhaust"}),
-        effect_vars={"cards": 2 if upgraded else 1, "energy": 1},
+        effect_vars={"energy": 2 if upgraded else 1},
         instance_id=_get_next_id(),
     )
 
@@ -1122,7 +1119,7 @@ def make_giant_rock(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.GIANT_ROCK, cost=1, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.STATUS,
-        base_damage=20 if upgraded else 16, upgraded=upgraded,
+        base_damage=24 if upgraded else 20, upgraded=upgraded,
         instance_id=_get_next_id(),
     )
 
@@ -1169,7 +1166,7 @@ def make_minion_sacrifice(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.MINION_SACRIFICE, cost=0, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.STATUS,
-        base_block=11 if upgraded else 8, upgraded=upgraded,
+        base_block=10 if upgraded else 7, upgraded=upgraded,
         keywords=frozenset({"exhaust"}), instance_id=_get_next_id(),
     )
 

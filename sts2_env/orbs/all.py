@@ -91,16 +91,31 @@ class FrostOrb(OrbInstance):
     def base_evoke(self) -> int:
         return 5
 
+    def _block_targets(self, combat: CombatState) -> list[Creature]:
+        owner = combat.player
+        targets = [owner]
+        if owner.get_power_amount(PowerId.HIBERNATE) <= 0:
+            return targets
+        for state in getattr(combat, "combat_player_states", ()):
+            creature = state.creature
+            if creature is not owner and creature.is_alive and creature.is_player:
+                targets.append(creature)
+        return targets
+
     def on_passive(self, combat: CombatState) -> None:
         value = self.get_passive_value(combat)
-        if value > 0:
-            _gain_unpowered_block(combat.player, value, combat)
+        if value <= 0:
+            return
+        for target in self._block_targets(combat):
+            _gain_unpowered_block(target, value, combat)
 
     def on_evoke(self, combat: CombatState) -> list[Creature]:
         value = self.get_evoke_value(combat)
+        targets = self._block_targets(combat)
         if value > 0:
-            _gain_unpowered_block(combat.player, value, combat)
-        return [combat.player]
+            for target in targets:
+                _gain_unpowered_block(target, value, combat)
+        return targets
 
 
 # ---------------------------------------------------------------------------

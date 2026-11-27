@@ -1207,6 +1207,9 @@ class RunManager:
                 "description": f"Coordinate ({col},{row}) was already visited.",
             }
 
+        from sts2_env.cards.content_0111 import tick_dowsing_on_map_move
+
+        tick_dowsing_on_map_move(self._run_state, point)
         self._enter_room(room_type)
 
         return {

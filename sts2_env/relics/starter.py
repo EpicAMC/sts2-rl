@@ -174,7 +174,7 @@ class DivineDestiny(RelicInstance):
     relic_id = RelicId.DIVINE_DESTINY
     rarity = RelicRarity.STARTER
     pool = RelicPool.EVENT
-    STARS = 6
+    STARS = 7
 
     def after_side_turn_start(self, owner: Creature, side: CombatSide, combat: CombatState) -> None:
         if side == CombatSide.PLAYER and combat.round_number == 1:

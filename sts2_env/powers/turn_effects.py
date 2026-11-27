@@ -585,27 +585,35 @@ class PoisonPower(PowerInstance):
     def __init__(self, amount: int):
         super().__init__(PowerId.POISON, amount)
 
+    def trigger(self, owner: Creature, combat: CombatState) -> None:
+        """Deal poison once per Accelerant trigger, then decrement each time.
+
+        Outbreak calls this immediately. The owner's turn start calls it too.
+        """
+        if not owner.is_alive or self.amount <= 0:
+            return
+        opponents = [creature for creature in combat.get_enemies_of(owner) if creature.is_alive]
+        trigger_count = min(
+            self.amount,
+            1 + sum(opponent.get_power_amount(PowerId.ACCELERANT) for opponent in opponents),
+        )
+        for _ in range(trigger_count):
+            if not owner.is_alive or self.amount <= 0:
+                break
+            current_amount = self.amount
+            combat.deal_damage(
+                dealer=None,
+                target=owner,
+                amount=current_amount,
+                props=ValueProp.UNBLOCKABLE | ValueProp.UNPOWERED,
+            )
+            if owner.is_alive:
+                self.amount -= 1
+
     def after_side_turn_start(self, owner: Creature, side: CombatSide, combat: CombatState) -> None:
         if side != owner.side:
             return
-        if owner.is_alive and self.amount > 0:
-            opponents = [creature for creature in combat.get_enemies_of(owner) if creature.is_alive]
-            trigger_count = min(
-                self.amount,
-                1 + sum(opponent.get_power_amount(PowerId.ACCELERANT) for opponent in opponents),
-            )
-            for _ in range(trigger_count):
-                if not owner.is_alive or self.amount <= 0:
-                    break
-                current_amount = self.amount
-                combat.deal_damage(
-                    dealer=None,
-                    target=owner,
-                    amount=current_amount,
-                    props=ValueProp.UNBLOCKABLE | ValueProp.UNPOWERED,
-                )
-                if owner.is_alive:
-                    self.amount -= 1
+        self.trigger(owner, combat)
 
 
 class ConstrictPower(PowerInstance):
@@ -887,26 +895,21 @@ class RetainHandPower(PowerInstance):
 
 
 class WellLaidPlansPower(PowerInstance):
-    """Retain up to Amount card(s) at end of turn.
+    """Keep the owner's whole hand. One stack, no card choice, no decay.
 
-    C# hook: BeforeFlushLate — lets the player choose cards to retain.
-    In the simulator, this is handled by the combat layer; this power
-    just exposes the retain count.
+    C# WellLaidPlansPower.ShouldFlush returns false for the owner's player.
     """
 
     power_type = PowerType.BUFF
-    stack_type = PowerStackType.COUNTER
+    stack_type = PowerStackType.SINGLE
 
-    def __init__(self, amount: int):
+    def __init__(self, amount: int = 1):
         super().__init__(PowerId.WELL_LAID_PLANS, amount)
 
-    def before_flush_late(self, owner: Creature, flushing_owner: Creature, combat: CombatState) -> None:
-        if flushing_owner is owner and owner.is_player:
-            from sts2_env.core.hooks import should_flush
-
-            if not should_flush(combat, owner):
-                return
-            combat.request_retain(owner, self.amount)
+    def should_flush(self, owner: Creature, flushing_owner: Creature, combat: CombatState) -> bool | None:
+        if flushing_owner is owner:
+            return False
+        return None
 
 
 class WraithFormPower(PowerInstance):

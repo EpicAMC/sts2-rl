@@ -14,7 +14,7 @@ from sts2_env.cards.factory import (
     eligible_character_cards,
     eligible_registered_cards,
 )
-from sts2_env.cards.registry import register_effect
+from sts2_env.cards.registry import register_effect, register_self_mutating_damage
 from sts2_env.characters.all import ALL_CHARACTERS, get_character
 from sts2_env.core.card_pools import CardPoolId
 from sts2_env.core.enums import (
@@ -153,8 +153,8 @@ NOSTALGIA_POWER = 1
 RALLY_BLOCK = 12
 RALLY_UPGRADED_BLOCK = 17
 REND_CALC_BASE_KEY = "calc_base"
-REND_DAMAGE = 15
-REND_UPGRADED_DAMAGE = 18
+REND_DAMAGE = 10
+REND_UPGRADED_DAMAGE = 12
 REND_EXTRA_DAMAGE_KEY = "extra_damage"
 REND_EXTRA_DAMAGE = 5
 REND_UPGRADED_EXTRA_DAMAGE = 8
@@ -1586,3 +1586,34 @@ def make_volley(upgraded: bool = False) -> CardInstance:
     card = _make_reference_factory_card(CardId.VOLLEY, upgraded=upgraded)
     card.base_damage = VOLLEY_UPGRADED_DAMAGE if upgraded else VOLLEY_DAMAGE
     return card
+
+
+register_self_mutating_damage(CardId.THE_BALL)
+
+
+@register_effect(CardId.THE_BALL)
+def the_ball(card: CardInstance, combat: CombatState, target: Creature | None) -> None:
+    assert target is not None
+    from sts2_env.cards.content_0111 import living_player_teammates
+
+    owner = getattr(card, "owner", None) or combat.player
+    damage = calculate_damage(card.base_damage, owner, target, ValueProp.MOVE, combat)
+    apply_damage(target, damage, ValueProp.MOVE, combat, owner)
+    card.base_damage = (card.base_damage or 0) + card.effect_vars.get("increase", 10)
+    others = [ally for ally in living_player_teammates(combat, owner) if ally is not owner]
+    if others:
+        card.combat_vars["_ball_recipient"] = combat.combat_targets_rng.choice(others)
+
+
+def make_the_ball(upgraded: bool = False) -> CardInstance:
+    return CardInstance(
+        card_id=CardId.THE_BALL,
+        cost=1,
+        card_type=CardType.ATTACK,
+        target_type=TargetType.ANY_ENEMY,
+        rarity=CardRarity.UNCOMMON,
+        base_damage=10,
+        effect_vars={"increase": 15 if upgraded else 10},
+        upgraded=upgraded,
+        instance_id=_get_next_id(),
+    )

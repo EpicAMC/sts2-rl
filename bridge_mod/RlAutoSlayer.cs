@@ -73,7 +73,9 @@ public class RlAutoSlayer
     private const string CharacterButtonContainerPath = "CharSelectButtons/ButtonContainer";
     private const string CharacterConfirmButtonPath =
         "Submenus/CharacterSelectScreen/ConfirmButton";
-    private const string PreferredCharacterId = "Ironclad";
+    private const string AscensionPanelPath = "%AscensionPanel";
+    private const string PreferredCharacterId = "Silent";
+    private const int PreferredAscensionLevel = 10;
     private const int FinalRunFloor = 49;
     private const int RunTimeoutMinutes = 60;
     private const int RunStateTimeoutSeconds = 60;
@@ -627,7 +629,7 @@ public class RlAutoSlayer
             }
         }
 
-        // Select Ironclad (first character) — our agent was trained on Ironclad
+        // Select Silent. The live hook test is Silent at ascension 10.
         Node buttonContainer = charSelectScreen.GetNode(
             CharacterButtonContainerPath);
         List<NCharacterSelectButton> buttons =
@@ -639,7 +641,7 @@ public class RlAutoSlayer
         List<NCharacterSelectButton> available =
             buttons.Where(b => !b.IsLocked).ToList();
 
-        // Pick Ironclad (first available) instead of random
+        // Pick Silent instead of a random unlocked character.
         NCharacterSelectButton selectedChar = available.FirstOrDefault(
             b => b.Character.Id.Entry.Contains(PreferredCharacterId,
                 StringComparison.OrdinalIgnoreCase))
@@ -647,6 +649,11 @@ public class RlAutoSlayer
         Logger.Log($"[RlAutoSlayer] Selecting character: {selectedChar.Character.Id}");
         selectedChar.Select();
         await Task.Delay(CharacterSelectDelayMs, ct);
+
+        NAscensionPanel ascensionPanel =
+            charSelectScreen.GetNode<NAscensionPanel>(AscensionPanelPath);
+        ascensionPanel.SetAscensionLevel(PreferredAscensionLevel);
+        Logger.Log($"[RlAutoSlayer] Set ascension to {ascensionPanel.Ascension}");
 
         NButton confirmBtn = await WaitHelper.ForNode<NButton>(
             mainMenu, CharacterConfirmButtonPath, ct);
@@ -672,15 +679,6 @@ public class RlAutoSlayer
             ct));
     }
 
-    private static string RunCompleteState(string result)
-    {
-        return JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            [NonCombatBridgeProtocol.TypeField] = NonCombatBridgeProtocol.RunCompleteState,
-            [NonCombatBridgeProtocol.ResultField] = result,
-        });
-    }
-
     private static void SetSharedCurrentWatchdog(Watchdog? watchdog)
     {
         try
@@ -695,6 +693,16 @@ public class RlAutoSlayer
             Logger.Log($"[RlAutoSlayer] Could not mirror watchdog: {ex.Message}");
         }
     }
+
+    private static string RunCompleteState(string result)
+    {
+        return JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            [NonCombatBridgeProtocol.TypeField] = NonCombatBridgeProtocol.RunCompleteState,
+            [NonCombatBridgeProtocol.ResultField] = result,
+        });
+    }
+
 }
 
 /// <summary>

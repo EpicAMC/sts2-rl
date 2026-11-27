@@ -664,7 +664,10 @@ def test_darv_preserves_csharp_boss_relic_set_order_before_shuffle():
         RelicId.PANDORAS_BOX.name,
         RelicId.RUNIC_PYRAMID.name,
         RelicId.SNECKO_EYE.name,
+        RelicId.ECTOPLASM.name,
         RelicId.SOZU.name,
+        RelicId.PHILOSOPHERS_STONE.name,
+        RelicId.VELVET_CHOKER.name,
     ]]
 
 

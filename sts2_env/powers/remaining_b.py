@@ -1458,16 +1458,10 @@ class PagestormPower(PowerInstance):
 # PaleBlueDotPower
 # ---------------------------------------------------------------------------
 class PaleBlueDotPower(PowerInstance):
-    """If the owner played >= 5 cards last turn, draw Amount extra cards
-    this turn.
+    """After 5 card plays this turn, gain Amount draw next turn. Once per turn.
 
-    C# ref: PaleBlueDotPower.cs
-    - ModifyHandDraw: if cards played last round >= 5 (CardPlay threshold),
-      add Amount to draw count.
-    StackType.Counter.
-
-    Simplified: The combat state tracks cards played per round. We check
-    the previous round's count.
+    The decompiled property is named AttacksPlayedThisTurn, but the filter
+    counts every finished card play by the owner.
     """
 
     power_type = PowerType.BUFF
@@ -1477,15 +1471,19 @@ class PaleBlueDotPower(PowerInstance):
 
     def __init__(self, amount: int):
         super().__init__(PowerId.PALE_BLUE_DOT, amount)
+        self._activated_this_turn = False
 
-    def modify_hand_draw(self, owner: Creature, draw: int) -> int:
-        combat = getattr(owner, "combat_state", None)
-        last_turn_plays = 0
-        if combat is not None:
-            last_turn_plays = combat.count_cards_played_last_round(owner)
-        if last_turn_plays >= self.CARD_PLAY_THRESHOLD:
-            return draw + self.amount
-        return draw
+    def after_card_played(self, owner: Creature, card: object, combat: CombatState) -> None:
+        if self._activated_this_turn or getattr(card, "owner", None) is not owner:
+            return
+        if combat.count_card_plays_finished_this_turn(owner) < self.CARD_PLAY_THRESHOLD:
+            return
+        self._activated_this_turn = True
+        combat.apply_power_to(owner, PowerId.DRAW_CARDS_NEXT_TURN, self.amount, applier=owner)
+
+    def after_turn_end(self, owner: Creature, side: CombatSide, combat: CombatState) -> None:
+        if side == owner.side:
+            self._activated_this_turn = False
 
 
 # ---------------------------------------------------------------------------

@@ -184,6 +184,7 @@ class CombatState:
         self._draw_events_this_turn: list[tuple[Creature, CardInstance, bool]] = []
         self._draw_events_combat: list[Creature] = []
         self._exhaust_events_this_turn: list[CardInstance] = []
+        self._exhaust_count_this_combat: int = 0
         self._discard_events_this_turn: list[CardInstance] = []
         self._stars_gained_this_turn: list[tuple[Creature, int]] = []
         self._power_events_this_turn: list[tuple[Creature, PowerId, int, Creature | None]] = []
@@ -1306,6 +1307,14 @@ class CombatState:
         card: CardInstance,
         result: CardPlayResult,
     ) -> None:
+        recipient = card.combat_vars.pop("_ball_recipient", None)
+        if recipient is not None and result.pile_type == PileType.DISCARD:
+            recipient_state = self.combat_player_state_for(recipient)
+            if recipient_state is not None:
+                pile = recipient_state.draw
+                pile.insert(self.shuffle_rng.next_int(0, len(pile)), card)
+                card.owner = recipient
+                return
         owner_state = self.combat_player_state_for(owner) or self.current_player_state
         if result.pile_type == PileType.NONE:
             return
@@ -2433,6 +2442,7 @@ class CombatState:
 
     def record_card_exhausted(self, card: CardInstance) -> None:
         self._exhaust_events_this_turn.append(card)
+        self._exhaust_count_this_combat += 1
 
     def was_card_exhausted_this_turn(self, owner: Creature) -> bool:
         return any(getattr(card, "owner", None) is owner for card in self._exhaust_events_this_turn)

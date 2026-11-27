@@ -121,17 +121,17 @@ class TestRelicUncommonOwnerScopeAndRoomHooksParity:
         player.block = 0
 
         combat.add_generated_card_to_creature_hand(player, create_card(CardId.VOLLEY))
-        assert player.block == 2
+        assert player.block == 4
 
         # Owner-generated class cards also trigger (no colorless filter in C#).
         combat.add_generated_card_to_creature_hand(player, create_card(CardId.STRIKE_IRONCLAD))
-        assert player.block == 4
+        assert player.block == 8
 
         # Cards generated for another creature do not trigger.
         other_owner_card = create_card(CardId.VOLLEY)
         other_owner_card.owner = combat.enemies[0]
         combat._apply_card_after_card_generated_for_combat(other_owner_card, combat.enemies[0], True)  # noqa: SLF001
-        assert player.block == 4
+        assert player.block == 8
 
     def test_regalite_ignores_cards_merely_entering_combat(self):
         """Regalite is an AfterCardGeneratedForCombat relic, not an
@@ -153,7 +153,7 @@ class TestRelicUncommonOwnerScopeAndRoomHooksParity:
 
         combat.add_generated_card_to_creature_hand(player, create_card(CardId.VOLLEY))
 
-        assert player.block == 2
+        assert player.block == 4
         assert enemy.current_hp == start_hp - 5
 
     def test_reptile_trinket_applies_temporary_strength_on_owned_potion_use(self):

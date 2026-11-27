@@ -55,6 +55,7 @@ from sts2_env.cards.necrobinder import (
     make_drain_power,
     make_dredge,
     make_dirge,
+    make_eidolon,
     make_end_of_days,
     make_grave_warden,
     make_graveblast,
@@ -2708,7 +2709,7 @@ class TestStatusParity:
         assert combat.play_card(0)
         assert combat.energy == 2
         assert len(combat.hand) == 2
-        assert combat.player.max_hp == starting_max_hp - 1
+        assert combat.player.max_hp == starting_max_hp - 2
         assert combat.player.current_hp == min(starting_hp, combat.player.max_hp)
 
     def test_beckon_triggers_at_turn_end_in_hand_not_on_draw(self):
@@ -3373,22 +3374,18 @@ class TestStatusParity:
         assert combat.pending_choice is None
         assert target_card.is_ethereal
 
-    def test_eidolon_exhausts_hand_and_grants_intangible_when_threshold_met(self):
+    def test_eidolon_autoplays_ethereal_exhaust_cards(self):
         combat = _make_combat(create_necrobinder_starter_deck(), "Necrobinder")
-        card = CardInstance(
-            card_id=CardId.EIDOLON,
-            cost=2,
-            card_type=CardType.SKILL,
-            target_type=TargetType.SELF,
-            rarity=CardRarity.RARE,
-        )
-        combat.hand = [card] + [make_strike_ironclad() for _ in range(9)]
+        ethereal = make_strike_ironclad()
+        ethereal.keywords = frozenset(set(ethereal.keywords) | {"ethereal"})
+        plain = make_defend_ironclad()
+        combat.exhaust_pile = [ethereal, plain]
+        combat.hand = [make_eidolon()]
         combat.energy = 2
 
         assert combat.play_card(0)
-        assert len(combat.hand) == 0
-        assert len(combat.exhaust_pile) >= 9
-        assert combat.player.has_power(PowerId.INTANGIBLE)
+        assert plain in combat.exhaust_pile
+        assert ethereal not in combat.exhaust_pile
 
     def test_transfigure_grants_replay_and_increases_cost(self):
         combat = _make_combat(create_necrobinder_starter_deck(), "Necrobinder")

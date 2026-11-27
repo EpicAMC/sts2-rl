@@ -599,7 +599,7 @@ LOUSE_PROGENITOR_POUNCE_MOVE = "POUNCE_MOVE"
 LOUSE_PROGENITOR_WEB_DAMAGE_A9 = 10
 LOUSE_PROGENITOR_WEB_FRAIL = 2
 LOUSE_PROGENITOR_CURL_BLOCK_A8 = 18
-LOUSE_PROGENITOR_GROW_STRENGTH = 5
+LOUSE_PROGENITOR_GROW_STRENGTH = 7
 LOUSE_PROGENITOR_POUNCE_DAMAGE_A9 = 16
 MYTE_FIRST_SLOT = "first"
 MYTE_TOXIC_MOVE = "TOXIC_MOVE"
@@ -635,7 +635,7 @@ THE_OBSCURA_HARDENING_STRIKE_DAMAGE_A9 = 7
 THE_OBSCURA_HARDENING_STRIKE_BLOCK_A9 = 7
 THE_OBSCURA_SAIL_STRENGTH = 3
 ENTOMANCER_BASE_HP = 145
-ENTOMANCER_A8_HP = 155
+ENTOMANCER_A8_HP = 165
 ENTOMANCER_BEES_DAMAGE = 3
 ENTOMANCER_BEES_HITS_A9 = 8
 ENTOMANCER_SPEAR_DAMAGE_A9 = 20
@@ -749,8 +749,8 @@ DOORMAKER_DOOR_HP_SCALE_A8 = 25
 DOORMAKER_DOOR_STRENGTH_SCALE_A9 = 4
 TORCH_HEAD_AMALGAM_BASE_HP = 199
 TORCH_HEAD_AMALGAM_A8_HP = 211
-TORCH_HEAD_AMALGAM_TACKLE_DAMAGE_A9 = 19
-TORCH_HEAD_AMALGAM_WEAK_TACKLE_DAMAGE_A9 = 15
+TORCH_HEAD_AMALGAM_TACKLE_DAMAGE_A9 = 32
+TORCH_HEAD_AMALGAM_WEAK_TACKLE_DAMAGE_A9 = 16
 TORCH_HEAD_AMALGAM_SOUL_BEAM_DAMAGE = 8
 TORCH_HEAD_AMALGAM_SOUL_BEAM_HITS = 3
 QUEEN_BASE_HP = 400
@@ -4764,7 +4764,7 @@ class TestFixedRotation:
         globe, globe_ai = create_globe_head(Rng(rng_seed), ascension_level=9)
         globe_combat.add_enemy(globe, globe_ai)
         assert globe.max_hp == GLOBE_HEAD_A8_HP
-        assert globe.get_power_amount(PowerId.GALVANIC) == GLOBE_HEAD_GALVANIC_AMOUNT
+        assert globe.get_power_amount(PowerId.GALVANIC) == 8
 
         slap = globe_ai.states[GLOBE_HEAD_SHOCKING_SLAP_MOVE]
         assert slap.intents[0].damage == GLOBE_HEAD_SHOCKING_SLAP_DAMAGE_A9
@@ -5385,7 +5385,7 @@ class TestFixedRotation:
         ally_hp = 70
         osty_hp = 40
         # C# Axebot.cs:30/36/48-52 base values (no ascension in _make_combat).
-        one_two_damage = 9
+        one_two_damage = 10
         one_two_hits = 2
         hammer_uppercut_damage = 12
         hammer_uppercut_debuff = 2

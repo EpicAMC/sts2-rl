@@ -116,7 +116,7 @@ GLOWWATER_DRAW_COUNT = 10
 
 class TestPotionRegistry:
     def test_total_count(self):
-        assert len(all_potion_models()) == 64
+        assert len(all_potion_models()) == 65
 
     def test_normal_pool_excludes_event_token(self):
         pool = normal_pool_models()
@@ -124,7 +124,7 @@ class TestPotionRegistry:
             assert m.rarity not in (PotionRarity.EVENT, PotionRarity.TOKEN, PotionRarity.NONE)
 
     def test_normal_pool_count(self):
-        """64 total - 2 Event - 1 Token - 1 None = 60."""
+        """65 total - 3 Event - 1 Token - 1 None = 60."""
         assert len(normal_pool_models()) == 60
 
     def test_character_filtered_pool_excludes_other_character_potions(self):
@@ -180,7 +180,7 @@ class TestRarityCounts:
 
     def test_event_count(self):
         event = [m for m in all_potion_models() if m.rarity == PotionRarity.EVENT]
-        assert len(event) == 2
+        assert len(event) == 3
 
     def test_token_count(self):
         token = [m for m in all_potion_models() if m.rarity == PotionRarity.TOKEN]

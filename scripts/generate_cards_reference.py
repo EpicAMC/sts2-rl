@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Regenerate docs/CARDS_REFERENCE.md from the decompiled C# card models.
 
-The decompiled source (decompiled/) is the ground truth. Run this after every
+The decompiled source (decompiled_0111/) is the ground truth for the installed
+0.111.1 client. decompiled/ stays as the 0.107.1 snapshot. Run this after every
 game update so the reference table, the factory fallback path, and the
 pool-order tests all track the installed game version.
 
-Usage: python scripts/generate_cards_reference.py [--decompiled decompiled] [--out docs/CARDS_REFERENCE.md]
+Usage: python scripts/generate_cards_reference.py [--decompiled decompiled_0111] [--out docs/CARDS_REFERENCE.md]
 """
 
 from __future__ import annotations
@@ -156,7 +157,7 @@ def entry_for(path: Path, pool_color: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--decompiled", default="decompiled")
+    parser.add_argument("--decompiled", default="decompiled_0111")
     parser.add_argument("--out", default="docs/CARDS_REFERENCE.md")
     args = parser.parse_args()
 

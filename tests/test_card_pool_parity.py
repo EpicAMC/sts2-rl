@@ -15,7 +15,7 @@ from sts2_env.core.enums import CardId, CardType
 
 _CAMEL_WORD_BOUNDARY_RE = re.compile(r"(.)([A-Z][a-z]+)")
 _LOWER_TO_UPPER_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
-_CARD_POOL_DIR = Path("decompiled/MegaCrit.Sts2.Core.Models.CardPools")
+_CARD_POOL_DIR = Path("decompiled_0111/MegaCrit.Sts2.Core.Models.CardPools")
 _CARD_POOL_CLASS_RE = re.compile(r"ModelDb\.Card<([A-Za-z0-9_]+)>\(\)")
 _EXPLICIT_CARD_ALIASES = {
     "Sloth": ("SLOTH_STATUS",),

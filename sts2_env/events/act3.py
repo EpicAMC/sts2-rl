@@ -124,7 +124,7 @@ class Neow(EventModel):
     GoldenPearl, Kaleidoscope, LeadPaperweight, LostCoffer, MassiveScroll,
     NeowsTorment, NewLeaf, PhialHolster, PreciseScissors, ScrollBoxes,
     WingedBoots.
-    C# Neow.cs:96-106 CurseOptions: CursedPearl, HeftyTablet, LargeCapsule,
+    C# Neow.cs CurseOptions: CursedPearl, DowsingRod, HeftyTablet, LargeCapsule,
     LeafyPoultice, NeowsBones, PrecariousShears, SilkenTress, SilverCrucible.
     C# Neow.cs:253-268 appends three mutually exclusive pairs to the positive
     list: LavaRock xor SmallCapsule, NutritiousOyster xor StoneHumidifier,
@@ -154,10 +154,12 @@ class Neow(EventModel):
     )
     _CURSED_POOL = (
         RelicId.CURSED_PEARL.name,
+        RelicId.DOWSING_ROD.name,
         RelicId.HEFTY_TABLET.name,
         RelicId.LARGE_CAPSULE.name,
         RelicId.LEAFY_POULTICE.name,
         RelicId.NEOWS_BONES.name,
+        RelicId.NEOWS_SACRIFICE.name,
         RelicId.PRECARIOUS_SHEARS.name,
         RelicId.SILKEN_TRESS.name,
     )
@@ -202,6 +204,11 @@ class Neow(EventModel):
             positive_pool.remove(RelicId.PRECISE_SCISSORS.name)
         if cursed_choice == RelicId.LEAFY_POULTICE.name and RelicId.NEW_LEAF.name in positive_pool:
             positive_pool.remove(RelicId.NEW_LEAF.name)
+        if cursed_choice == RelicId.NEOWS_SACRIFICE.name:
+            if RelicId.PHIAL_HOLSTER.name in positive_pool:
+                positive_pool.remove(RelicId.PHIAL_HOLSTER.name)
+            if RelicId.LOST_COFFER.name in positive_pool:
+                positive_pool.remove(RelicId.LOST_COFFER.name)
         if len(run_state.players) > 1:
             positive_pool.append(RelicId.MASSIVE_SCROLL.name)
         if ScrollBoxes.can_generate_bundles(run_state.player):

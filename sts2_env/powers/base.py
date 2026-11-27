@@ -217,6 +217,12 @@ class PowerInstance:
     def after_player_turn_start_late(self, owner: Creature, combat: CombatState) -> None:
         pass
 
+    def should_take_extra_turn(self, owner: Creature, combat: CombatState) -> bool | None:
+        return None
+
+    def after_taking_extra_turn(self, owner: Creature, combat: CombatState) -> None:
+        pass
+
     def after_side_turn_start(self, owner: Creature, side: CombatSide, combat: CombatState) -> None:
         pass
 

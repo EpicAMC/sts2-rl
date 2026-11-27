@@ -938,9 +938,9 @@ class Darv(EventModel):
             RelicId.SNECKO_EYE.name,
         ])
         if run_state.current_act_index == 1:
-            source.append(rng.choice([RelicId.ECTOPLASM.name, RelicId.SOZU.name]))
-        elif run_state.current_act_index == 2:
-            source.append(rng.choice([RelicId.PHILOSOPHERS_STONE.name, RelicId.VELVET_CHOKER.name]))
+            source.extend([RelicId.ECTOPLASM.name, RelicId.SOZU.name])
+        if run_state.current_act_index >= 1:
+            source.extend([RelicId.PHILOSOPHERS_STONE.name, RelicId.VELVET_CHOKER.name])
         rng.shuffle(source)
         dusty_tome = create_relic_by_name(RelicId.DUSTY_TOME.name)
         dusty_tome_setup = getattr(dusty_tome, "setup_for_player", None)
@@ -1362,7 +1362,6 @@ class Orobas(EventModel):
         pool1: list[tuple[str, dict[str, object]]] = [
             (RelicId.ELECTRIC_SHRYMP.name, {}),
             (RelicId.GLASS_EYE.name, {}),
-            (RelicId.SAND_CASTLE.name, {}),
         ]
         off_character_ids = [character.character_id for character in ALL_CHARACTERS if character.character_id != run_state.player.character_id]
         sea_glass_character_id = rng.choice(off_character_ids) if off_character_ids else run_state.player.character_id
@@ -1374,6 +1373,7 @@ class Orobas(EventModel):
             (RelicId.ALCHEMICAL_COFFER.name, {}),
             (RelicId.DRIFTWOOD.name, {}),
             (RelicId.RADIANT_PEARL.name, {}),
+            (RelicId.SAND_CASTLE.name, {}),
         ]
         pool3: list[tuple[str, dict[str, object]]] = []
         touch_of_orobas = create_relic_by_name(RelicId.TOUCH_OF_OROBAS.name)

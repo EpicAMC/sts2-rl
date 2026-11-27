@@ -668,11 +668,11 @@ class RedMask(RelicInstance):
 
 @register_relic
 class Regalite(RelicInstance):
-    """When the owner generates a card for combat, gain 2 block."""
+    """When the owner generates a card for combat, gain 4 block."""
     relic_id = RelicId.REGALITE
     rarity = RelicRarity.UNCOMMON
     pool = RelicPool.REGENT
-    BLOCK = 2
+    BLOCK = 4
 
     def after_card_generated_for_combat(
         self,

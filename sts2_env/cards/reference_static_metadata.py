@@ -13,7 +13,7 @@ from sts2_env.core.enums import CardId, CardRarity, CardTag, CardType, OrbEvokeT
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_CARD_DIR = Path("decompiled/MegaCrit.Sts2.Core.Models.Cards")
+REFERENCE_CARD_DIR = Path("decompiled_0111/MegaCrit.Sts2.Core.Models.Cards")
 MULTIPLAYER_CONSTRAINT_NONE = "None"
 MULTIPLAYER_CONSTRAINT_MULTIPLAYER_ONLY = "MultiplayerOnly"
 MULTIPLAYER_CONSTRAINT_SINGLEPLAYER_ONLY = "SingleplayerOnly"

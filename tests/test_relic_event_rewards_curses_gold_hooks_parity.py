@@ -87,11 +87,11 @@ class TestRelicEventRewardsCursesGoldHooksParity:
         combat.add_enemy(creature, ai)
         combat.start_combat()
 
-        assert combat.gold == 15
+        assert combat.gold == 17
         assert combat.energy == 4
 
         combat.end_player_turn()
-        assert combat.gold == 10
+        assert combat.gold == 14
         assert combat.energy == 4
 
     def test_sere_talon_deferred_followups_queue_two_curses_and_three_wishes(self):
@@ -105,7 +105,7 @@ class TestRelicEventRewardsCursesGoldHooksParity:
         assert isinstance(run_state.pending_rewards[0], AddCardsReward)
         added_cards = [card.card_id.name for card in run_state.pending_rewards[0].cards]
         assert added_cards.count("WISH") == 3
-        assert len([name for name in added_cards if name not in {"WISH"}]) == 2
+        assert len([name for name in added_cards if name not in {"WISH"}]) == 0
 
     def test_sere_talon_immediate_curses_use_niche_rng(self):
         run_state = RunState(seed=775, character_id="Ironclad")
@@ -117,7 +117,7 @@ class TestRelicEventRewardsCursesGoldHooksParity:
 
         added_cards = [card.card_id.name for card in run_state.player.deck[deck_size_before:]]
         assert added_cards.count("WISH") == 3
-        assert len([name for name in added_cards if name != "WISH"]) == 2
+        assert len([name for name in added_cards if name != "WISH"]) == 0
 
     def test_small_capsule_queues_one_relic_reward(self):
         run_state = RunState(seed=776, character_id="Ironclad")

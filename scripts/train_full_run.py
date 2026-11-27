@@ -2,7 +2,7 @@
 
 Usage:
     pip install "sts2-rl-agent[train]"
-    python scripts/train_full_run.py
+    python scripts/train_full_run.py --baseline-only --character Silent --ascension 10
 
 Requires: stable-baselines3, sb3-contrib, torch
 """
@@ -17,14 +17,18 @@ from pathlib import Path
 import numpy as np
 
 
-def make_env(seed: int = 0, act_count: int = 1, reward_shaping: bool = True):
-    """Create a single STS2RunEnv wrapped with ActionMasker."""
+def make_env(
+    seed: int = 0,
+    character_id: str = "Silent",
+    ascension_level: int = 10,
+):
+    """Create a single STS2RunEnv."""
     from sts2_env.gym_env.run_env import STS2RunEnv
 
     def _init():
         env = STS2RunEnv(
-            act_count=act_count,
-            reward_shaping=reward_shaping,
+            character_id=character_id,
+            ascension_level=ascension_level,
             max_steps=2000,
         )
         env.reset(seed=seed)
@@ -33,7 +37,11 @@ def make_env(seed: int = 0, act_count: int = 1, reward_shaping: bool = True):
     return _init
 
 
-def make_masked_env(seed: int, act_count: int = 1, reward_shaping: bool = True):
+def make_masked_env(
+    seed: int,
+    character_id: str = "Silent",
+    ascension_level: int = 10,
+):
     """Create a masked env factory for vectorised envs."""
     try:
         from sb3_contrib.common.wrappers import ActionMasker
@@ -49,8 +57,8 @@ def make_masked_env(seed: int, act_count: int = 1, reward_shaping: bool = True):
 
     def _init():
         env = STS2RunEnv(
-            act_count=act_count,
-            reward_shaping=reward_shaping,
+            character_id=character_id,
+            ascension_level=ascension_level,
             max_steps=2000,
         )
         env = ActionMasker(env, mask_fn)
@@ -71,12 +79,12 @@ def train(args):
         sys.exit(1)
 
     print(f"Training MaskablePPO on STS2 Full Run")
-    print(f"  act_count:       {args.act_count}")
+    print(f"  character:       {args.character}")
+    print(f"  ascension:       {args.ascension}")
     print(f"  n_envs:          {args.n_envs}")
     print(f"  total_timesteps: {args.total_timesteps}")
     print(f"  learning_rate:   {args.lr}")
     print(f"  batch_size:      {args.batch_size}")
-    print(f"  reward_shaping:  {args.reward_shaping}")
     print(f"  output_dir:      {args.output_dir}")
     print()
 
@@ -86,17 +94,17 @@ def train(args):
     # Create vectorised environments
     if args.n_envs > 1:
         train_env = SubprocVecEnv([
-            make_masked_env(i, args.act_count, args.reward_shaping)
+            make_masked_env(i, args.character, args.ascension)
             for i in range(args.n_envs)
         ])
     else:
         train_env = DummyVecEnv([
-            make_masked_env(0, args.act_count, args.reward_shaping)
+            make_masked_env(0, args.character, args.ascension)
         ])
 
     # Eval env (always single)
     eval_env = DummyVecEnv([
-        make_masked_env(9999, args.act_count, args.reward_shaping)
+        make_masked_env(9999, args.character, args.ascension)
     ])
 
     # Create model
@@ -146,13 +154,23 @@ def train(args):
 
     # Quick evaluation
     print("\n--- Final Evaluation ---")
-    evaluate(model, act_count=args.act_count, n_episodes=100)
+    evaluate(
+        model,
+        character_id=args.character,
+        ascension_level=args.ascension,
+        n_episodes=100,
+    )
 
     train_env.close()
     eval_env.close()
 
 
-def evaluate(model, act_count: int = 1, n_episodes: int = 100):
+def evaluate(
+    model,
+    character_id: str = "Silent",
+    ascension_level: int = 10,
+    n_episodes: int = 100,
+):
     """Evaluate a trained model on the full-run environment."""
     from sb3_contrib.common.wrappers import ActionMasker
     from sts2_env.gym_env.run_env import STS2RunEnv
@@ -161,7 +179,11 @@ def evaluate(model, act_count: int = 1, n_episodes: int = 100):
         return env.action_masks()
 
     env = ActionMasker(
-        STS2RunEnv(act_count=act_count, reward_shaping=False, max_steps=2000),
+        STS2RunEnv(
+            character_id=character_id,
+            ascension_level=ascension_level,
+            max_steps=2000,
+        ),
         mask_fn,
     )
 
@@ -186,12 +208,7 @@ def evaluate(model, act_count: int = 1, n_episodes: int = 100):
                 wins += 1
         total_rewards.append(ep_reward)
         episode_lengths.append(steps)
-        # Access the unwrapped env's run_state for stats
-        unwrapped = env.unwrapped if hasattr(env, "unwrapped") else env
-        if hasattr(unwrapped, "run_state") and unwrapped.run_state is not None:
-            floors_reached.append(unwrapped.run_state.total_floor)
-        else:
-            floors_reached.append(0)
+        floors_reached.append(info.get("floor", 0))
 
     print(f"Episodes:         {n_episodes}")
     print(f"Win rate:         {wins / n_episodes:.1%}")
@@ -201,11 +218,19 @@ def evaluate(model, act_count: int = 1, n_episodes: int = 100):
     print(f"Max floors:       {max(floors_reached)}")
 
 
-def random_baseline(act_count: int = 1, n_episodes: int = 100):
+def random_baseline(
+    character_id: str = "Silent",
+    ascension_level: int = 10,
+    n_episodes: int = 100,
+):
     """Run a random-action baseline for comparison."""
     from sts2_env.gym_env.run_env import STS2RunEnv
 
-    env = STS2RunEnv(act_count=act_count, reward_shaping=False, max_steps=2000)
+    env = STS2RunEnv(
+        character_id=character_id,
+        ascension_level=ascension_level,
+        max_steps=2000,
+    )
     rng = np.random.RandomState(42)
 
     wins = 0
@@ -214,6 +239,10 @@ def random_baseline(act_count: int = 1, n_episodes: int = 100):
 
     for ep in range(n_episodes):
         obs, info = env.reset(seed=ep)
+        if ep == 0:
+            run_state = env._mgr.run_state
+            print(f"character:        {run_state.player.character_id}")
+            print(f"ascension:        {run_state.ascension_level}")
         done = False
         ep_reward = 0.0
         while not done:
@@ -226,7 +255,7 @@ def random_baseline(act_count: int = 1, n_episodes: int = 100):
             if terminated and reward > 0:
                 wins += 1
         total_rewards.append(ep_reward)
-        floors_reached.append(env.run_state.total_floor if env.run_state else 0)
+        floors_reached.append(info.get("floor", 0))
 
     print(f"=== Random Baseline ===")
     print(f"Episodes:         {n_episodes}")
@@ -245,12 +274,16 @@ def main():
         help="Total training timesteps (default: 1000000)",
     )
     parser.add_argument(
-        "--n-envs", type=int, default=4,
-        help="Number of parallel environments (default: 4)",
+        "--character", type=str, default="Silent",
+        help="Character id passed to STS2RunEnv (default: Silent)",
     )
     parser.add_argument(
-        "--act-count", type=int, default=1,
-        help="Number of acts to play per run (1=Act0 only, 3=full game; default: 1)",
+        "--ascension", type=int, default=10,
+        help="Ascension level passed to STS2RunEnv (default: 10)",
+    )
+    parser.add_argument(
+        "--n-envs", type=int, default=4,
+        help="Number of parallel environments (default: 4)",
     )
     parser.add_argument(
         "--lr", type=float, default=3e-4,
@@ -277,14 +310,6 @@ def main():
         help="Entropy coefficient (default: 0.02)",
     )
     parser.add_argument(
-        "--reward-shaping", action="store_true", default=True,
-        help="Use reward shaping (floor/act bonuses; default: True)",
-    )
-    parser.add_argument(
-        "--no-reward-shaping", action="store_false", dest="reward_shaping",
-        help="Disable reward shaping (sparse only)",
-    )
-    parser.add_argument(
         "--eval-freq", type=int, default=20_000,
         help="Evaluate every N steps (default: 20000)",
     )
@@ -293,8 +318,8 @@ def main():
         help="Episodes per evaluation (default: 10)",
     )
     parser.add_argument(
-        "--output-dir", type=str, default="output/run_ppo",
-        help="Output directory (default: output/run_ppo)",
+        "--output-dir", type=str, default="output/silent_a10",
+        help="Output directory (default: output/silent_a10)",
     )
     parser.add_argument(
         "--baseline-only", action="store_true",
@@ -303,11 +328,18 @@ def main():
     args = parser.parse_args()
 
     if args.baseline_only:
-        random_baseline(act_count=args.act_count)
+        random_baseline(
+            character_id=args.character,
+            ascension_level=args.ascension,
+        )
     else:
         # Print random baseline first for reference
         print("Running random baseline for reference...")
-        random_baseline(act_count=args.act_count, n_episodes=50)
+        random_baseline(
+            character_id=args.character,
+            ascension_level=args.ascension,
+            n_episodes=50,
+        )
         print()
         train(args)
 

@@ -62,8 +62,8 @@ ALL_FOR_ONE_DAMAGE = 10
 ALL_FOR_ONE_UPGRADED_DAMAGE = 14
 BIASED_COGNITION_FOCUS_KEY = "focus_power"
 BIASED_COGNITION_POWER_KEY = "biased_cognition_power"
-BIASED_COGNITION_FOCUS = 4
-BIASED_COGNITION_UPGRADED_FOCUS = 5
+BIASED_COGNITION_FOCUS = 5
+BIASED_COGNITION_UPGRADED_FOCUS = 6
 BIASED_COGNITION_POWER = 1
 FOCUSED_STRIKE_DAMAGE = 9
 FOCUSED_STRIKE_UPGRADED_DAMAGE = 11
@@ -121,8 +121,8 @@ LIGHTNING_ROD_POWER_KEY = "lightning_rod_power"
 LIGHTNING_ROD_POWER = 2
 MACHINE_LEARNING_CARDS_KEY = "cards"
 MACHINE_LEARNING_CARDS = 1
-MOMENTUM_STRIKE_DAMAGE = 10
-MOMENTUM_STRIKE_UPGRADED_DAMAGE = 13
+MOMENTUM_STRIKE_DAMAGE = 11
+MOMENTUM_STRIKE_UPGRADED_DAMAGE = 15
 OVERCLOCK_CARDS_KEY = "cards"
 OVERCLOCK_CARDS = 2
 OVERCLOCK_UPGRADED_CARDS = 3
@@ -139,11 +139,11 @@ SWEEPING_BEAM_CARDS = 1
 NULL_DAMAGE = 10
 NULL_UPGRADED_DAMAGE = 13
 NULL_WEAK_KEY = "weak"
-NULL_WEAK = 2
-NULL_UPGRADED_WEAK = 3
+NULL_WEAK = 1
+NULL_UPGRADED_WEAK = 2
 THUNDER_POWER_KEY = "thunder_power"
-THUNDER_POWER = 6
-THUNDER_UPGRADED_POWER = 8
+THUNDER_POWER = 8
+THUNDER_UPGRADED_POWER = 11
 TURBO_ENERGY_KEY = "energy"
 TURBO_ENERGY = 2
 TURBO_UPGRADED_ENERGY = 3
@@ -163,8 +163,8 @@ HELIX_DRILL_CALC_BASE = 0
 HELIX_DRILL_CALC_EXTRA_KEY = "calc_extra"
 HELIX_DRILL_CALC_EXTRA = 1
 # Hyperbeam.cs:20-24 DamageVar(28) + PowerVar<FocusPower>(3); OnUpgrade (59-62) +8 damage.
-HYPERBEAM_DAMAGE = 28
-HYPERBEAM_UPGRADED_DAMAGE = 36
+HYPERBEAM_DAMAGE = 24
+HYPERBEAM_UPGRADED_DAMAGE = 30
 HYPERBEAM_FOCUS_KEY = "focus_power"
 HYPERBEAM_FOCUS = 3
 METEOR_STRIKE_DAMAGE = 24
@@ -829,17 +829,13 @@ def rocket_punch_after_card_generated_for_combat(
     generated_owner = getattr(generated_card, "owner", None)
     if owner is not None and generated_owner is not owner:
         return
-    # RocketPunch.cs AfterCardGeneratedForCombat: base.EnergyCost.SetUntilPlayed(0)
-    # — a LocalCostModifier(LocalCostType.Absolute, WhenPlayed) on RocketPunch
-    # itself (CardEnergyCost.cs:175), so RocketPunch costs 0 until it is next
-    # played, persisting across end-of-turn cleanup. Tracked with combat_vars
-    # markers (not _turn_cost_override, which end_of_turn_cleanup pops) and
-    # restored by rocket_punch_after_card_played below.
-    if "_until_played_cost" in card.combat_vars:
-        return
-    card.combat_vars["_until_played_cost"] = 0
-    card.combat_vars["_until_played_prev_cost"] = card.cost
-    card.cost = 0
+    # RocketPunch.cs: EnergyCost.AddUntilPlayed(-1), and it stacks.
+    if "_until_played_base_cost" not in card.combat_vars:
+        card.combat_vars["_until_played_base_cost"] = card.cost
+    reduction = int(card.combat_vars.get("_until_played_reduction", 0)) + 1
+    card.combat_vars["_until_played_reduction"] = reduction
+    base_cost = int(card.combat_vars["_until_played_base_cost"])
+    card.cost = max(0, base_cost - reduction)
 
 
 @register_after_card_played_hook(CardId.ROCKET_PUNCH)
@@ -853,11 +849,10 @@ def rocket_punch_after_card_played(
     # RocketPunch is played, restoring its printed cost.
     if played_card is not card:
         return
-    if card.combat_vars.pop("_until_played_cost", None) is None:
-        return
-    prev_cost = card.combat_vars.pop("_until_played_prev_cost", None)
-    if prev_cost is not None:
-        card.cost = prev_cost
+    base_cost = card.combat_vars.pop("_until_played_base_cost", None)
+    card.combat_vars.pop("_until_played_reduction", None)
+    if base_cost is not None:
+        card.cost = base_cost
 
 
 @register_effect(CardId.SCAVENGE)
@@ -1143,8 +1138,8 @@ def hyperbeam(card: CardInstance, combat: CombatState, target: Creature | None) 
     # Lose Focus
     combat.apply_power_to(
         _owner(card, combat),
-        PowerId.FOCUS,
-        -card.effect_vars.get(HYPERBEAM_FOCUS_KEY, HYPERBEAM_FOCUS),
+        PowerId.HYPERBEAM_FOCUS_DOWN,
+        card.effect_vars.get(HYPERBEAM_FOCUS_KEY, HYPERBEAM_FOCUS),
     )
 
 
@@ -1775,7 +1770,7 @@ def make_refract(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.REFRACT, cost=3, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.UNCOMMON,
-        base_damage=12 if upgraded else 9,
+        base_damage=13 if upgraded else 10,
         effect_vars={REFRACT_REPEAT_KEY: REFRACT_REPEAT},
         upgraded=upgraded,
         instance_id=_get_next_id(),
@@ -1873,7 +1868,7 @@ def make_sunder() -> CardInstance:
     return CardInstance(
         card_id=CardId.SUNDER, cost=3, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.UNCOMMON,
-        base_damage=24, effect_vars={"energy": 3}, instance_id=_get_next_id(),
+        base_damage=26, effect_vars={"energy": 3}, instance_id=_get_next_id(),
     )
 
 
@@ -1881,10 +1876,10 @@ def make_synchronize(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.SYNCHRONIZE, cost=1, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.UNCOMMON,
-        keywords=frozenset() if upgraded else frozenset({"exhaust"}),
+        keywords=frozenset(),
         effect_vars={
             SYNCHRONIZE_CALC_BASE_KEY: SYNCHRONIZE_CALC_BASE,
-            SYNCHRONIZE_CALC_EXTRA_KEY: SYNCHRONIZE_FOCUS_PER_ORB_TYPE,
+            SYNCHRONIZE_CALC_EXTRA_KEY: 2 if upgraded else 1,
         },
         upgraded=upgraded,
         instance_id=_get_next_id(),
@@ -2088,7 +2083,7 @@ def make_ice_lance(upgraded: bool = False) -> CardInstance:
 def make_ignition(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.IGNITION, cost=1, card_type=CardType.SKILL,
-        target_type=TargetType.ANY_ALLY, rarity=CardRarity.RARE,
+        target_type=TargetType.ANY_ALLY, rarity=CardRarity.UNCOMMON,
         keywords=frozenset() if upgraded else frozenset({"exhaust"}),
         upgraded=upgraded, instance_id=_get_next_id(),
     )
@@ -2163,6 +2158,7 @@ def make_shatter(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.SHATTER, cost=1, card_type=CardType.ATTACK,
         target_type=TargetType.ALL_ENEMIES, rarity=CardRarity.RARE,
+        keywords=frozenset({"exhaust"}),
         base_damage=SHATTER_UPGRADED_DAMAGE if upgraded else SHATTER_DAMAGE,
         upgraded=upgraded,
         instance_id=_get_next_id(),
@@ -2207,9 +2203,9 @@ def make_supercritical(upgraded: bool = False) -> CardInstance:
 
 def make_trash_to_treasure(upgraded: bool = False) -> CardInstance:
     return CardInstance(
-        card_id=CardId.TRASH_TO_TREASURE, cost=1, card_type=CardType.POWER,
+        card_id=CardId.TRASH_TO_TREASURE, cost=0 if upgraded else 1, card_type=CardType.POWER,
         target_type=TargetType.SELF, rarity=CardRarity.RARE,
-        keywords=frozenset({"innate"}) if upgraded else frozenset(),
+        keywords=frozenset(),
         upgraded=upgraded,
         instance_id=_get_next_id(),
     )

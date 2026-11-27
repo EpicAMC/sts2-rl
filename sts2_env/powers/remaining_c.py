@@ -1477,12 +1477,12 @@ class TangledPower(PowerInstance):
 # TankPower
 # ---------------------------------------------------------------------------
 class TankPower(PowerInstance):
-    """Owner takes 2x damage from powered attacks but applies Guarded to
+    """Owner takes 1.5x damage from powered attacks but applies Guarded to
     all teammates (Amount block absorption).
 
     C# ref: TankPower.cs
     - AfterApplied: apply GuardedPower(Amount) to all player teammates.
-    - ModifyDamageMultiplicative: 2x for powered attacks targeting owner.
+    - ModifyDamageMultiplicative: 1.5x for powered attacks targeting owner.
     StackType.Single.
     """
 
@@ -1517,7 +1517,7 @@ class TankPower(PowerInstance):
             return 1.0
         if not props.is_powered_attack():
             return 1.0
-        return 2.0
+        return 1.5
 
 
 # ---------------------------------------------------------------------------
@@ -1718,7 +1718,7 @@ class TrackingPower(PowerInstance):
                 return 1.0
         if target is None or not target.has_power(PowerId.WEAK):
             return 1.0
-        return float(self.amount)
+        return 1.0 + self.amount / 100.0
 
 
 # ---------------------------------------------------------------------------

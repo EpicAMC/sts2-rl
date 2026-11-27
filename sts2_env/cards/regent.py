@@ -320,12 +320,12 @@ def wrought_in_war(card: CardInstance, combat: CombatState, target: Creature | N
 # ---------------------------------------------------------------------------
 
 def make_alignment(upgraded: bool = False) -> CardInstance:
-    """C# Alignment: cost 0, Skill, Uncommon, Self, CanonicalStarCost 3;
+    """C# Alignment: cost 0, Skill, Uncommon, Self, CanonicalStarCost 2;
     OnUpgrade: Energy.UpgradeValueBy(1)."""
     return CardInstance(
         card_id=CardId.ALIGNMENT, cost=0, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.UNCOMMON,
-        star_cost=3, upgraded=upgraded,
+        star_cost=2, upgraded=upgraded,
         effect_vars={"energy": 3 if upgraded else 2},
         instance_id=_get_next_id(),
     )
@@ -690,7 +690,7 @@ def supermassive(card: CardInstance, combat: CombatState, target: Creature | Non
 
 @register_effect(CardId.TERRAFORMING)
 def terraforming(card: CardInstance, combat: CombatState, target: Creature | None) -> None:
-    vigor = card.effect_vars.get("vigor", 6)
+    vigor = card.effect_vars.get("vigor", 7)
     combat.apply_power_to(_owner(card, combat), PowerId.VIGOR, vigor)
 
 
@@ -1138,7 +1138,7 @@ def make_collision_course(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.COLLISION_COURSE, cost=0, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.COMMON,
-        base_damage=15 if upgraded else 11, upgraded=upgraded,
+        base_damage=14 if upgraded else 10, upgraded=upgraded,
         instance_id=_get_next_id(),
     )
 
@@ -1181,7 +1181,7 @@ def make_guiding_star(upgraded: bool = False) -> CardInstance:
         card_id=CardId.GUIDING_STAR, cost=1, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.COMMON,
         base_damage=13 if upgraded else 12, upgraded=upgraded,
-        star_cost=2,
+        star_cost=1,
         effect_vars={"cards": 3 if upgraded else 2},
         instance_id=_get_next_id(),
     )
@@ -1225,7 +1225,7 @@ def make_refine_blade(upgraded: bool = False) -> CardInstance:
         card_id=CardId.REFINE_BLADE, cost=1, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.COMMON,
         upgraded=upgraded,
-        effect_vars={"forge": 13 if upgraded else 9, "energy": 1},
+        effect_vars={"forge": 12 if upgraded else 8, "energy": 1},
         instance_id=_get_next_id(),
     )
 
@@ -1249,7 +1249,7 @@ def make_spoils_of_battle(upgraded: bool = False) -> CardInstance:
         card_id=CardId.SPOILS_OF_BATTLE, cost=1, card_type=CardType.SKILL,
         target_type=TargetType.SELF, rarity=CardRarity.COMMON,
         upgraded=upgraded,
-        effect_vars={"forge": 8 if upgraded else 5, "cards": 2},
+        effect_vars={"forge": 9 if upgraded else 6, "cards": 2},
         instance_id=_get_next_id(),
     )
 
@@ -1401,7 +1401,7 @@ def make_resonance(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.RESONANCE, cost=1, card_type=CardType.SKILL,
         target_type=TargetType.ALL_ENEMIES, rarity=CardRarity.UNCOMMON,
-        upgraded=upgraded, star_cost=3,
+        upgraded=upgraded, star_cost=2,
         effect_vars={"strength": 2 if upgraded else 1},
         instance_id=_get_next_id(),
     )
@@ -1571,6 +1571,14 @@ def make_seven_stars(upgraded: bool = False) -> CardInstance:
 
     card = create_reference_card(CardId.SEVEN_STARS, upgraded=upgraded, allow_generation=True)
     card.effect_vars["repeat"] = SEVEN_STARS_REPEAT
+    return card
+
+
+def make_crush_under(upgraded: bool = False) -> CardInstance:
+    """C# CrushUnder: Damage 8. Upgrade raises StrengthLoss by 1 only."""
+    card = _make_reference_factory_card(CardId.CRUSH_UNDER, upgraded=upgraded)
+    card.base_damage = 8
+    card.effect_vars["strength_loss"] = 2 if upgraded else 1
     return card
 
 

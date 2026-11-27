@@ -781,6 +781,14 @@ def _potion_shaped_rock(combat: CombatState, user: Creature, target: Creature | 
         _deal_unpowered_damage(combat, user, target, 15)
 
 
+def _ambergris(combat: CombatState, user: Creature, target: Creature | None) -> None:
+    """Heal 50% of max HP. In combat, the target also takes an extra turn."""
+    healed = target if target is not None else user
+    healed.heal(healed.max_hp * 50 // PERCENT_DENOMINATOR)
+    if combat is not None and not getattr(combat, "is_over", True):
+        combat.apply_power_to(healed, PowerId.AMBERGRIS, 1, applier=user)
+
+
 # =====================================================================
 #  Registration
 # =====================================================================
@@ -851,6 +859,7 @@ _ALL_EFFECTS: dict[str, object] = {
     "SoldiersStew":        _soldiers_stew,
     # Event / Token (3)
     FOUL_POTION_ID:        _foul_potion,
+    "Ambergris":           _ambergris,
     "GlowwaterPotion":     _glowwater_potion,
     "PotionShapedRock":    _potion_shaped_rock,
 }

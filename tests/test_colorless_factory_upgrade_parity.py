@@ -381,7 +381,7 @@ class TestColorlessFactoryUpgradeParity:
 
         assert combat.play_card(0, 0)
 
-        assert enemy.current_hp == 74
+        assert enemy.current_hp == 80
 
     def test_restlessness_factory_upgrade_draws_three_and_gains_three_when_only_card(self):
         combat = _make_combat()

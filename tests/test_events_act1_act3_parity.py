@@ -160,10 +160,12 @@ def test_neow_static_pool_matches_csharp_neow_options():
     )
     assert Neow._CURSED_POOL == (
         RelicId.CURSED_PEARL.name,
+        RelicId.DOWSING_ROD.name,
         RelicId.HEFTY_TABLET.name,
         RelicId.LARGE_CAPSULE.name,
         RelicId.LEAFY_POULTICE.name,
         RelicId.NEOWS_BONES.name,
+        RelicId.NEOWS_SACRIFICE.name,
         RelicId.PRECARIOUS_SHEARS.name,
         RelicId.SILKEN_TRESS.name,
     )

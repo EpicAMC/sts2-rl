@@ -881,11 +881,13 @@ def devour_life_card(card: CardInstance, combat: CombatState, target: Creature |
 
 @register_effect(CardId.EIDOLON)
 def eidolon(card: CardInstance, combat: CombatState, target: Creature | None) -> None:
-    exhausted_count = len(combat.hand)
-    for hand_card in list(combat.hand):
-        combat.exhaust_card(hand_card)
-    if exhausted_count >= 9:
-        combat.apply_power_to(_owner(card, combat), PowerId.INTANGIBLE, 1)
+    owner = _owner(card, combat)
+    state = combat.combat_player_state_for(owner)
+    if state is None:
+        return
+    for exhausted in list(state.exhaust):
+        if exhausted.is_ethereal and not exhausted.is_unplayable:
+            combat.auto_play_card(exhausted)
 
 
 @register_effect(CardId.END_OF_DAYS)
@@ -1366,7 +1368,7 @@ def make_reave(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.REAVE, cost=1, card_type=CardType.ATTACK,
         target_type=TargetType.ANY_ENEMY, rarity=CardRarity.COMMON,
-        base_damage=11 if upgraded else 9, upgraded=upgraded,
+        base_damage=13 if upgraded else 10, upgraded=upgraded,
         effect_vars={"cards": 1}, instance_id=_get_next_id(),
     )
 
@@ -1529,7 +1531,7 @@ def make_legion_of_bone(upgraded: bool = False) -> CardInstance:
     return CardInstance(
         card_id=CardId.LEGION_OF_BONE, cost=2, card_type=CardType.SKILL,
         target_type=TargetType.ALL_ALLIES, rarity=CardRarity.UNCOMMON,
-        upgraded=upgraded, keywords=frozenset({"exhaust"}),
+        upgraded=upgraded, keywords=frozenset(),
         effect_vars={"summon": 8 if upgraded else 6},
         instance_id=_get_next_id(),
     )
@@ -1690,7 +1692,7 @@ def make_soul_storm(upgraded: bool = False) -> CardInstance:
     card = create_reference_card(CardId.SOUL_STORM, upgraded=upgraded, allow_generation=True)
     card.base_damage = 10 if upgraded else 9
     card.effect_vars["calc_base"] = 9
-    card.effect_vars["extra_damage"] = 3 if upgraded else 2
+    card.effect_vars["extra_damage"] = 6 if upgraded else 4
     return card
 
 
@@ -1707,11 +1709,11 @@ def make_squeeze(upgraded: bool = False) -> CardInstance:
 def make_the_scythe(upgraded: bool = False) -> CardInstance:
     from sts2_env.cards.factory import create_reference_card
 
-    # C# TheScythe.cs: base damage 13, IntVar("Increase", 4);
-    # OnUpgrade: Increase.UpgradeValueBy(1m) -> 5. Upgrade does not change base damage.
+    # C# TheScythe.cs: base damage 13, IntVar("Increase", 5);
+    # OnUpgrade: Increase.UpgradeValueBy(2m) -> 7. Upgrade does not change base damage.
     card = create_reference_card(CardId.THE_SCYTHE, upgraded=upgraded, allow_generation=True)
     card.base_damage = 13
-    card.effect_vars["increase"] = 5 if upgraded else 4
+    card.effect_vars["increase"] = 7 if upgraded else 5
     return card
 
 
