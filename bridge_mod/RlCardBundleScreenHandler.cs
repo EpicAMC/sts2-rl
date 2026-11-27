@@ -98,7 +98,7 @@ public class RlCardBundleScreenHandler : IScreenHandler, IHandler
                 return bundles[chosenIndex];
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlCardBundle] Agent error: " + ex.Message);
         }

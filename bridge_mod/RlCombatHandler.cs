@@ -44,6 +44,13 @@ public class RlCombatHandler : IRoomHandler, IHandler
     private const int MaxRlHandSlots = 10;
 
     /// <summary>
+    /// Auto modes wait until the queued play finishes, then move on.
+    /// One second is the cap when a play never reports completion.
+    /// Manual does not wait here: the card menu handler runs after the play.
+    /// </summary>
+    private const int AutoActionSettleMs = 1000;
+
+    /// <summary>
     /// v0.107.1 removed CombatManager.IsPlayPhase; the replacement is the
     /// action synchronizer's PlayPhase state ("the player is fully in
     /// control" — ActionSynchronizerCombatState.cs).
@@ -75,14 +82,19 @@ public class RlCombatHandler : IRoomHandler, IHandler
             ct.ThrowIfCancellationRequested();
             turnCount++;
 
-            // Wait for play phase
+            // Wait for play phase. A discard or pile menu can open before the
+            // player is back in control, and manual mode has to answer it.
             await WaitHelper.Until(
                 () => IsPlayPhase ||
-                      !CombatManager.Instance.IsInProgress,
+                      !CombatManager.Instance.IsInProgress ||
+                      ManualCardSelection.IsOpen(),
                 ct, TimeSpan.FromSeconds(30), "Play phase not started");
 
             if (!CombatManager.Instance.IsInProgress)
                 break;
+
+            if (ManualCardSelection.IsOpen())
+                await ManualCardSelection.DrainAsync(ct, 0);
 
             RlAutoSlayer.CurrentWatchdog?.Reset($"Combat turn {turnCount}");
             Logger.Log($"[RlCombat] Turn {turnCount}: awaiting agent decision");
@@ -90,9 +102,17 @@ public class RlCombatHandler : IRoomHandler, IHandler
             int cardsPlayed = 0;
             bool turnEnded = false;
 
-            while (!turnEnded && cardsPlayed < 50 && IsPlayPhase)
+            while (!turnEnded && cardsPlayed < 50 && CombatManager.Instance.IsInProgress)
             {
                 ct.ThrowIfCancellationRequested();
+
+                if (ManualCardSelection.IsOpen())
+                {
+                    await ManualCardSelection.DrainAsync(ct, 0);
+                    continue;
+                }
+                if (!IsPlayPhase)
+                    break;
 
                 if (cardsPlayed > 0 && cardsPlayed % 10 == 0)
                 {
@@ -117,11 +137,19 @@ public class RlCombatHandler : IRoomHandler, IHandler
                             AgentTimeout, ct);
                         Logger.Log($"[RlCombat] Agent response: {responseJson ?? "null"}");
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         Logger.Log($"[RlCombat] Agent communication error: {ex.Message}");
                     }
                 }
+                else
+                {
+                    Logger.Log("[RlCombat] No agent connected");
+                    responseJson = BuildRandomFallbackAction(player, random);
+                    responseJson = await BridgeActionGate.HoldUntilCommitAsync(responseJson, ct);
+                }
+
+                ct.ThrowIfCancellationRequested();
 
                 // Parse and execute the response, or fall back to random
                 if (responseJson != null)
@@ -138,7 +166,10 @@ public class RlCombatHandler : IRoomHandler, IHandler
                 if (!turnEnded)
                     cardsPlayed++;
 
-                await Task.Delay(100, ct);
+                if (!turnEnded && BridgeAutomation.Mode == BridgeAutomationMode.Manual)
+                    await ManualCardSelection.WaitAfterPlayAsync(ct);
+                else if (!turnEnded)
+                    await Task.Delay(100, ct);
             }
 
             // If we ran out of cards to play without ending turn, end it
@@ -234,7 +265,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
                     return false;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlCombat] Error executing agent action: {ex.Message}");
             return false;
@@ -348,26 +379,65 @@ public class RlCombatHandler : IRoomHandler, IHandler
         return random.NextItem(hittable);
     }
 
+    private static string BuildRandomFallbackAction(Player player, Rng random)
+    {
+        CardPile hand = PileType.Hand.GetPile(player);
+        UnplayableReason reason;
+        AbstractModel preventer;
+        List<CardModel> playable = hand.Cards
+            .Where(c => c.CanPlay(out reason, out preventer))
+            .ToList();
+
+        if (playable.Count > 0)
+        {
+            CardModel card = random.NextItem(playable);
+            int cardIndex = -1;
+            for (int i = 0; i < hand.Cards.Count; i++)
+            {
+                if (hand.Cards[i] == card)
+                {
+                    cardIndex = i;
+                    break;
+                }
+            }
+            int targetIndex = -1;
+            if (card.TargetType == TargetType.AnyEnemy)
+            {
+                Creature? target = GetRandomTarget(card, random);
+                if (target == null || card.CombatState == null)
+                {
+                    return JsonSerializer.Serialize(new Dictionary<string, object>
+                    {
+                        ["action"] = "end_turn",
+                    });
+                }
+                targetIndex = card.CombatState.Enemies.ToList().IndexOf(target);
+            }
+            if (cardIndex >= 0)
+            {
+                return JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["action"] = "play",
+                    ["card_index"] = cardIndex,
+                    ["target_index"] = targetIndex,
+                });
+            }
+        }
+
+        return JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["action"] = "end_turn",
+        });
+    }
+
     private static async Task PlayCardAndWaitAsync(
         Player player, CardModel card, Creature? target, CancellationToken ct)
     {
         var playAction = new PlayCardAction(card, target);
         RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(playAction);
-
-        int energyBefore = player.PlayerCombatState?.Energy ?? -1;
-        int handBefore = PileType.Hand.GetPile(player).Cards.Count;
-        int waitMs = 0;
-        while (waitMs < 3000)
-        {
-            int energyNow = player.PlayerCombatState?.Energy ?? -1;
-            int handNow = PileType.Hand.GetPile(player).Cards.Count;
-            if (energyNow != energyBefore || handNow != handBefore
-                || !IsPlayPhase
-                || !CombatManager.Instance.IsInProgress)
-                break;
-            await Task.Delay(50, ct);
-            waitMs += 50;
-        }
+        if (BridgeAutomation.Mode == BridgeAutomationMode.Manual)
+            return;
+        await WaitForQueuedActionAsync(playAction.CompletionTask, ct);
     }
 
     private static async Task UsePotionAndWaitAsync(
@@ -399,24 +469,32 @@ public class RlCombatHandler : IRoomHandler, IHandler
             CombatManager.Instance.IsInProgress
         );
         RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(usePotionAction);
+        if (BridgeAutomation.Mode == BridgeAutomationMode.Manual)
+            return;
+        await WaitForQueuedActionAsync(usePotionAction.CompletionTask, ct);
+    }
 
-        int waitMs = 0;
-        while (waitMs < 3000)
+    private static async Task WaitForQueuedActionAsync(Task completion, CancellationToken ct)
+    {
+        try
         {
-            dynamic potionNow = null;
-            try
-            {
-                potionNow = player.GetPotionAtSlotIndex(slot);
-            }
-            catch
-            {
-                potionNow = null;
-            }
-
-            if (potionNow == null || !IsPlayPhase || !CombatManager.Instance.IsInProgress)
-                break;
-            await Task.Delay(50, ct);
-            waitMs += 50;
+            await completion.WaitAsync(TimeSpan.FromMilliseconds(AutoActionSettleMs), ct);
+        }
+        catch (TimeoutException)
+        {
+            Logger.Log("[RlCombat] Queued action still running after 1s");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Logger.Log("[RlCombat] Queued action was cancelled");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[RlCombat] Queued action failed: {ex.Message}");
         }
     }
 
@@ -521,7 +599,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
 
             return JsonSerializer.Serialize(state);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlCombat] Error serializing combat state: {ex.Message}");
             return "{\"type\":\"combat_action\",\"error\":\"serialization_failed\"}";
@@ -659,7 +737,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
                 slot++;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlCombat] Error serializing potions: {ex.Message}");
         }

@@ -161,7 +161,7 @@ public class RlRestSiteRoomHandler : IRoomHandler, IHandler
                 return buttons[chosenIndex];
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlRestSite] Agent error: " + ex.Message);
         }
@@ -264,7 +264,7 @@ public class RlTreasureRoomHandler : IRoomHandler, IHandler
                 return holders[chosenIndex];
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlTreasure] Agent error: " + ex.Message);
         }
@@ -363,7 +363,7 @@ public class RlChooseARelicScreenHandler : IScreenHandler, IHandler
                 return holders[chosenIndex];
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlChooseARelic] Agent error: " + ex.Message);
         }
@@ -522,7 +522,7 @@ public class RlShopRoomHandler : IRoomHandler, IHandler
                 return ShopChoice.Buy(purchasableSlots[slotIndex], chosenIndex);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlShop] Agent error: " + ex.Message);
         }
@@ -732,7 +732,7 @@ public class RlEventRoomHandler : IRoomHandler, IHandler
                 return options[chosenIndex];
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlEvent] Agent error: " + ex.Message);
         }

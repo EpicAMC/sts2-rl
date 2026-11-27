@@ -160,7 +160,7 @@ public class RlCrystalSphereScreenHandler : IScreenHandler, IHandler
                 return CrystalSphereChoice.Proceed();
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlCrystalSphere] Agent error: " + ex.Message);
         }

@@ -22,7 +22,9 @@ from sts2_env.gym_env.observation import (
 from sts2_env.core.constants import ACTION_SPACE_SIZE, MAX_ENEMIES
 from sts2_env.core.combat import CombatState
 from sts2_env.core.creature import Creature
-from sts2_env.core.enums import CombatSide, IntentType
+from sts2_env.core.enums import CardId, CombatSide, IntentType
+from sts2_env.encounters.act1 import setup_shrinker_beetle_weak
+from sts2_env.relics.base import RelicId
 from sts2_env.core.rng import Rng
 from sts2_env.cards.ironclad_basic import create_ironclad_starter_deck
 from sts2_env.monsters.act4 import (
@@ -576,3 +578,38 @@ class TestEpisodeEndContract:
         obs, reward, terminated, truncated, info = env.step(0)
         assert isinstance(truncated, bool)  # stepped again without raising
         assert env.combat.turn_count == 2
+
+
+class TestSilentAscension10:
+    """Silent at ascension 10 uses her starter kit and the A5–A9 modifiers."""
+
+    def test_reset_matches_silent_a10_opening(self):
+        env = STS2CombatEnv(
+            character_id="Silent",
+            ascension_level=10,
+            encounter_pool=[setup_shrinker_beetle_weak],
+        )
+        obs, info = env.reset(seed=123)
+        combat = env.combat
+
+        assert obs.shape == (OBS_SIZE,)
+        assert info["character_id"] == "Silent"
+        assert info["ascension_level"] == 10
+        assert combat.character_id == "Silent"
+        assert combat.ascension_level == 10
+        assert combat.player.current_hp == 70
+        assert combat.player.max_hp == 70
+        assert combat.gold == round(99 * 0.75)
+        assert combat.max_potion_slots == 2
+        assert [relic.relic_id for relic in combat.relics] == [RelicId.RING_OF_THE_SNAKE]
+        assert len(combat.hand) == 7
+
+        piles = (
+            list(combat.hand)
+            + list(combat.draw_pile)
+            + list(combat.discard_pile)
+            + list(combat.exhaust_pile)
+        )
+        assert len(piles) == 13
+        assert sum(card.card_id == CardId.ASCENDERS_BANE for card in piles) == 1
+        assert combat.enemies[0].max_hp >= 40

@@ -3,6 +3,7 @@
 Usage:
     pip install "sts2-rl-agent[train]"
     python scripts/train_combat.py
+    python scripts/train_combat.py --character Silent --ascension 10
 
 Requires: stable-baselines3, sb3-contrib, torch
 """
@@ -18,12 +19,19 @@ from pathlib import Path
 import numpy as np
 
 
-def make_env(seed: int = 0):
+def make_env(
+    seed: int = 0,
+    character_id: str = "Ironclad",
+    ascension_level: int = 0,
+):
     """Create a single STS2CombatEnv."""
     from sts2_env.gym_env.combat_env import STS2CombatEnv
 
     def _init():
-        env = STS2CombatEnv()
+        env = STS2CombatEnv(
+            character_id=character_id,
+            ascension_level=ascension_level,
+        )
         env.reset(seed=seed)
         return env
 
@@ -45,6 +53,8 @@ def train(args):
     from sts2_env.gym_env.combat_env import STS2CombatEnv
 
     print(f"Training MaskablePPO on STS2 combat")
+    print(f"  character:       {args.character}")
+    print(f"  ascension:       {args.ascension}")
     print(f"  n_envs:          {args.n_envs}")
     print(f"  total_timesteps: {args.total_timesteps}")
     print(f"  learning_rate:   {args.lr}")
@@ -61,7 +71,10 @@ def train(args):
 
     def make_masked_env(seed: int):
         def _init():
-            env = STS2CombatEnv()
+            env = STS2CombatEnv(
+                character_id=args.character,
+                ascension_level=args.ascension,
+            )
             env = ActionMasker(env, mask_fn)
             return env
         return _init
@@ -119,13 +132,23 @@ def train(args):
 
     # Quick evaluation
     print("\n--- Final Evaluation ---")
-    evaluate(model, n_episodes=100)
+    evaluate(
+        model,
+        n_episodes=100,
+        character_id=args.character,
+        ascension_level=args.ascension,
+    )
 
     train_env.close()
     eval_env.close()
 
 
-def evaluate(model, n_episodes: int = 100):
+def evaluate(
+    model,
+    n_episodes: int = 100,
+    character_id: str = "Ironclad",
+    ascension_level: int = 0,
+):
     """Evaluate trained model."""
     from sb3_contrib.common.wrappers import ActionMasker
     from sts2_env.gym_env.combat_env import STS2CombatEnv
@@ -133,7 +156,13 @@ def evaluate(model, n_episodes: int = 100):
     def mask_fn(env):
         return env.action_masks()
 
-    env = ActionMasker(STS2CombatEnv(), mask_fn)
+    env = ActionMasker(
+        STS2CombatEnv(
+            character_id=character_id,
+            ascension_level=ascension_level,
+        ),
+        mask_fn,
+    )
     wins = 0
     total_rewards = []
 
@@ -178,9 +207,27 @@ def main():
                         help="Evaluate every N steps (default: 10000)")
     parser.add_argument("--eval-episodes", type=int, default=20,
                         help="Episodes per evaluation (default: 20)")
-    parser.add_argument("--output-dir", type=str, default="output/combat_ppo",
-                        help="Output directory (default: output/combat_ppo)")
+    parser.add_argument(
+        "--character", type=str, default="Ironclad",
+        help="Character id passed to STS2CombatEnv (default: Ironclad)",
+    )
+    parser.add_argument(
+        "--ascension", type=int, default=0,
+        help="Ascension level passed to STS2CombatEnv (default: 0)",
+    )
+    parser.add_argument(
+        "--output-dir", type=str, default=None,
+        help=(
+            "Output directory (default: output/combat_ppo for Ironclad "
+            "ascension 0, otherwise output/combat_<character>_a<level>)"
+        ),
+    )
     args = parser.parse_args()
+    if args.output_dir is None:
+        if args.character == "Ironclad" and args.ascension == 0:
+            args.output_dir = "output/combat_ppo"
+        else:
+            args.output_dir = f"output/combat_{args.character.lower()}_a{args.ascension}"
     train(args)
 
 

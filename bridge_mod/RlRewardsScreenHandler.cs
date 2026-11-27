@@ -151,7 +151,7 @@ public class RlRewardsScreenHandler : IScreenHandler, IHandler
                 return RewardScreenChoice.Proceed();
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AutoSlayLog.Warn("[RlRewards] Agent error: " + ex.Message);
         }

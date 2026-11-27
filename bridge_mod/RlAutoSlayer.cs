@@ -18,6 +18,7 @@ using MegaCrit.Sts2.Core.AutoSlay.Handlers;
 using MegaCrit.Sts2.Core.AutoSlay.Handlers.Rooms;
 using MegaCrit.Sts2.Core.AutoSlay.Handlers.Screens;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes;
@@ -97,10 +98,12 @@ public class RlAutoSlayer
     private readonly RlMapHandler _mapHandler;
 
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _operationCts;
     private Rng? _random;
     private Watchdog? _watchdog;
     private IDisposable? _cardSelectorScope;
     private bool _completionSignalSent;
+    private readonly RlCombatHandler _combatHandler;
 
     public static bool IsActive { get; private set; }
 
@@ -113,7 +116,8 @@ public class RlAutoSlayer
     public RlAutoSlayer()
     {
         // Use our RL combat handler for all combat room types
-        var combatHandler = new RlCombatHandler();
+        _combatHandler = new RlCombatHandler();
+        RlCombatHandler combatHandler = _combatHandler;
         _roomHandlers = new Dictionary<RoomType, IRoomHandler>
         {
             [RoomType.Monster] = combatHandler,
@@ -158,22 +162,139 @@ public class RlAutoSlayer
     }
 
     /// <summary>
-    /// Harvest mode: play runs back to back forever. Each run failure or
-    /// completion returns to the main menu and the next seeded run starts
-    /// automatically, so one game session yields unlimited recorded combats
-    /// (the recorder reconnects and keeps collecting on the Python side).
+    /// Watch the mode window and run whichever automation level is selected.
+    /// Starts in combat-only so the main menu stays in the player's hands
+    /// until they pick pathing or embark.
     /// </summary>
-    public void StartContinuous(string? logFile = null)
+    public void StartSupervised(string? logFile = null)
     {
+        if (_cts != null)
+        {
+            return;
+        }
         if (logFile != null)
         {
             AutoSlayLog.OpenLogFile(logFile);
         }
         IsActive = true;
-        SetAutoSlayerActive(true);
         _cts = new CancellationTokenSource();
-        Task task = ContinuousRunLoopAsync(_cts.Token);
-        TaskHelper.RunSafely(task);
+        BridgeAutomation.ModeChanged += OnModeChanged;
+        Logger.Log($"[RlAutoSlayer] Supervising automation. Mode: {BridgeAutomation.Mode}");
+        TaskHelper.RunSafely(SupervisorAsync(_cts.Token));
+    }
+
+    /// <summary>
+    /// Kept for callers that used to start harvest mode directly. The mode
+    /// window chooses combat, pathing, or embark; this only starts the supervisor.
+    /// </summary>
+    public void StartContinuous(string? logFile = null)
+    {
+        StartSupervised(logFile);
+    }
+
+    private void OnModeChanged()
+    {
+        Logger.Log($"[RlAutoSlayer] Mode changed to {BridgeAutomation.Mode}");
+        _operationCts?.Cancel();
+    }
+
+    private async Task SupervisorAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            _operationCts?.Dispose();
+            _operationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            CancellationToken operation = _operationCts.Token;
+            BridgeAutomationMode mode = BridgeAutomation.Mode;
+            Logger.Log($"[RlAutoSlayer] Running mode {mode}");
+            try
+            {
+                switch (mode)
+                {
+                    case BridgeAutomationMode.Manual:
+                    case BridgeAutomationMode.CombatOnly:
+                        await CombatOnlyLoopAsync(operation);
+                        break;
+                    case BridgeAutomationMode.PathingAndCombat:
+                        await PathingLoopAsync(operation);
+                        break;
+                    case BridgeAutomationMode.EmbarkPathingAndCombat:
+                        await ContinuousRunLoopAsync(operation);
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Logger.Log("[RlAutoSlayer] Stopped the previous mode");
+                ReleaseAutomationServices();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Log($"[RlAutoSlayer] Mode {mode} failed: {ex.Message}");
+                ReleaseAutomationServices();
+                await Task.Delay(1000, ct);
+            }
+        }
+    }
+
+    private async Task CombatOnlyLoopAsync(CancellationToken ct)
+    {
+        SetAutoSlayerActive(false);
+        while (!ct.IsCancellationRequested)
+        {
+            if (!CombatManager.Instance.IsInProgress)
+            {
+                await Task.Delay(200, ct);
+                continue;
+            }
+
+            bool manual = BridgeAutomation.Mode == BridgeAutomationMode.Manual;
+            Logger.Log(manual
+                ? "[RlAutoSlayer] Manual: suggesting the fight. Press Space for each action."
+                : "[RlAutoSlayer] Combat only: playing the current fight");
+            EnsureAutomationServices(
+                manual ? "Manual combat" : "Auto combat",
+                installCardSelector: !manual);
+            try
+            {
+                await _combatHandler.HandleAsync(AutomationRng(), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Log($"[RlAutoSlayer] Combat handler failed: {ex.Message}");
+            }
+            finally
+            {
+                ReleaseAutomationServices();
+            }
+
+            await Task.Delay(400, ct);
+        }
+    }
+
+    private async Task PathingLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            RunState? runState = TryGetRunState();
+            if (runState == null)
+            {
+                SetAutoSlayerActive(false);
+                await Task.Delay(250, ct);
+                continue;
+            }
+
+            Logger.Log("[RlAutoSlayer] Pathing mode taking over the current run");
+            await DriveJoinedRunAsync(ct);
+            if (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            if (TryGetRunState() != null)
+            {
+                await Task.Delay(1000, ct);
+            }
+        }
     }
 
     private async Task ContinuousRunLoopAsync(CancellationToken ct)
@@ -201,7 +322,7 @@ public class RlAutoSlayer
             Logger.Log("[RlAutoSlayer] Returning to main menu for next run");
             await NGame.Instance.ReturnToMainMenuAfterRun();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlAutoSlayer] ReturnToMainMenuAfterRun failed: {ex.Message}");
         }
@@ -213,7 +334,7 @@ public class RlAutoSlayer
                 ct, TimeSpan.FromSeconds(MainMenuTimeoutSeconds),
                 "Main menu did not appear between harvest runs");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlAutoSlayer] Main menu wait between runs failed: {ex.Message}");
         }
@@ -221,11 +342,66 @@ public class RlAutoSlayer
 
     public void Stop()
     {
+        BridgeAutomation.ModeChanged -= OnModeChanged;
         IsActive = false;
         SetAutoSlayerActive(false);
+        _operationCts?.Cancel();
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
+        _operationCts?.Dispose();
+        _operationCts = null;
+        ReleaseAutomationServices();
+    }
+
+    private static RunState? TryGetRunState()
+    {
+        try
+        {
+            if (!RunManager.Instance.IsInProgress || RunManager.Instance.IsCleaningUp)
+            {
+                return null;
+            }
+            return RunManager.Instance.DebugOnlyGetState();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Log($"[RlAutoSlayer] Run state unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+    private Rng AutomationRng()
+    {
+        _random ??= new Rng((uint)DateTime.UtcNow.Ticks);
+        return _random;
+    }
+
+    private void EnsureAutomationServices(string activity, bool installCardSelector)
+    {
+        _random ??= new Rng((uint)DateTime.UtcNow.Ticks);
+        if (installCardSelector && _cardSelectorScope == null)
+        {
+            _cardSelectorScope = CardSelectCmd.UseSelector(new RlCardSelector());
+        }
+        if (_watchdog == null)
+        {
+            _watchdog = new Watchdog();
+            CurrentWatchdog = _watchdog;
+            SetSharedCurrentWatchdog(_watchdog);
+        }
+        _watchdog.Reset(activity);
+        SetAutoSlayerActive(true);
+    }
+
+    private void ReleaseAutomationServices()
+    {
+        SetAutoSlayerActive(false);
+        CurrentWatchdog = null;
+        SetSharedCurrentWatchdog(null);
+        _watchdog = null;
+        _cardSelectorScope?.Dispose();
+        _cardSelectorScope = null;
     }
 
     /// <summary>
@@ -249,23 +425,18 @@ public class RlAutoSlayer
                 ct);
             Logger.Log($"[RlAutoSlayer] Run completed with seed: {seed}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlAutoSlayer] Run failed: {ex}");
         }
         finally
         {
-            IsActive = false;
-            SetAutoSlayerActive(false);
-            CurrentWatchdog = null;
-            SetSharedCurrentWatchdog(null);
-            _watchdog = null;
-            _cardSelectorScope?.Dispose();
-            _cardSelectorScope = null;
+            bool cancelled = ct.IsCancellationRequested;
+            ReleaseAutomationServices();
             AutoSlayLog.CloseLogFile();
 
-            // Notify Python that the run is over
-            if (!_completionSignalSent)
+            // A mode switch cancels the run driver without ending the run.
+            if (!cancelled && !_completionSignalSent)
             {
                 BridgeServer.Instance.SendState(RunCompleteState(
                     NonCombatBridgeProtocol.TerminatedResult));
@@ -294,14 +465,8 @@ public class RlAutoSlayer
             EpochModel.GetId<Necrobinder1Epoch>(), EpochState.Revealed);
 
         _random = new Rng((uint)StringHelper.GetDeterministicHashCode(seed));
-
-        // Install our RL card selector for deck upgrade/transform/card selection screens
-        _cardSelectorScope = CardSelectCmd.UseSelector(new RlCardSelector());
-
-        _watchdog = new Watchdog();
-        CurrentWatchdog = _watchdog;
-        SetSharedCurrentWatchdog(_watchdog);
-        _watchdog.Reset("Playing main menu");
+        _completionSignalSent = false;
+        EnsureAutomationServices("Playing main menu", installCardSelector: true);
 
         await PlayMainMenuAsync(ct);
 
@@ -312,6 +477,81 @@ public class RlAutoSlayer
         RunState runState = RunManager.Instance.DebugOnlyGetState();
         Logger.Log($"[RlAutoSlayer] RunState available. Floor: {runState.TotalFloor}");
 
+        await WaitForAssignedRoomAsync(runState, ct);
+        await RunFloorLoopAsync(runState, ct);
+    }
+
+    private async Task DriveJoinedRunAsync(CancellationToken ct)
+    {
+        RunState? runState = TryGetRunState();
+        if (runState == null)
+        {
+            return;
+        }
+
+        _completionSignalSent = false;
+        try
+        {
+            SaveManager.Instance.PrefsSave.FastMode = FastModeType.Fast;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Log($"[RlAutoSlayer] Could not set fast mode: {ex.Message}");
+        }
+
+        _random ??= new Rng((uint)DateTime.UtcNow.Ticks);
+        EnsureAutomationServices("Driving current run", installCardSelector: true);
+        try
+        {
+            await CatchUpToFloorLoopAsync(runState, ct);
+            if (TryGetRunState() == null)
+            {
+                return;
+            }
+            await WaitForAssignedRoomAsync(runState, ct);
+            await RunFloorLoopAsync(runState, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Log($"[RlAutoSlayer] Pathing run failed: {ex}");
+        }
+        finally
+        {
+            bool cancelled = ct.IsCancellationRequested;
+            ReleaseAutomationServices();
+            if (!cancelled && !_completionSignalSent)
+            {
+                BridgeServer.Instance.SendState(RunCompleteState(
+                    NonCombatBridgeProtocol.TerminatedResult));
+                _completionSignalSent = true;
+            }
+        }
+    }
+
+    private async Task CatchUpToFloorLoopAsync(RunState runState, CancellationToken ct)
+    {
+        bool mapOpen = NMapScreen.Instance?.IsOpen ?? false;
+        bool hasOverlay = (NOverlayStack.Instance?.ScreenCount ?? 0) > 0;
+        if (!mapOpen && !hasOverlay)
+        {
+            return;
+        }
+
+        if (hasOverlay)
+        {
+            _watchdog?.Reset("Catching up overlay screens");
+            await DrainOverlayScreensAsync(ct);
+        }
+
+        if ((NMapScreen.Instance?.IsOpen ?? false) && _random != null)
+        {
+            _watchdog?.Reset("Navigating map");
+            await _mapHandler.HandleAsync(_random, ct);
+        }
+    }
+
+    private async Task WaitForAssignedRoomAsync(RunState runState, CancellationToken ct)
+    {
         await WaitHelper.Until(
             () => {
                 var room = runState.CurrentRoom;
@@ -320,8 +560,10 @@ public class RlAutoSlayer
                 return room != null && room.RoomType != RoomType.Unassigned;
             },
             ct, TimeSpan.FromSeconds(RoomAssignmentTimeoutSeconds), "Room type not assigned");
+    }
 
-        // Main game loop
+    private async Task RunFloorLoopAsync(RunState runState, CancellationToken ct)
+    {
         while (runState.TotalFloor < FinalRunFloor)
         {
             ct.ThrowIfCancellationRequested();
@@ -584,7 +826,7 @@ public class RlAutoSlayer
                 await Task.Delay(AbandonRunSettleDelayMs, ct);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlAutoSlayer] Could not abandon run: {ex.Message}, continuing...");
         }
@@ -688,7 +930,7 @@ public class RlAutoSlayer
                 BindingFlags.Public | BindingFlags.Static);
             property?.SetValue(null, watchdog);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlAutoSlayer] Could not mirror watchdog: {ex.Message}");
         }

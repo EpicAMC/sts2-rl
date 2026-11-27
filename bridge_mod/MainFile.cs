@@ -113,12 +113,13 @@ public partial class MainFile : Node
             cts.Token, TimeSpan.FromSeconds(60), "Main menu not visible");
         Logger.Log("[RlAutoSlay] Main menu visible. Creating RL AutoSlayer...");
 
-        // Create and start the RL-driven AutoSlayer (continuous harvest mode:
-        // runs restart automatically; each run failure/completion returns to
-        // the main menu and the next seeded run begins).
+        // The mode window floats above the game. Manual is the default, so
+        // fights wait for Space and the menu stays put until pathing or embark.
+        root.AddChild(new BridgeCommitHotkey());
+        root.AddChild(new BridgeModeWindow());
         _autoSlayer = new RlAutoSlayer();
-        Logger.Log("[RlAutoSlay] Starting continuous harvest mode");
-        _autoSlayer.StartContinuous();
+        Logger.Log("[RlAutoSlay] Mode window open. Default is manual.");
+        _autoSlayer.StartSupervised();
     }
 }
 

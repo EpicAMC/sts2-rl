@@ -120,7 +120,7 @@ public class RlCardRewardScreenHandler : IScreenHandler, IHandler
                     }
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Logger.Log($"[RlCardReward] Agent error: {ex.Message}");
             }
@@ -164,7 +164,7 @@ public class RlCardRewardScreenHandler : IScreenHandler, IHandler
             }
             catch { }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlCardReward] Skip helper error: {ex.Message}");
         }

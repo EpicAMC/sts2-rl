@@ -81,7 +81,7 @@ public class RlCardSelector : ICardSelector
                     return ParseCardSelectResponse(responseJson, cardList, minSelect, maxSelect);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Logger.Log($"[RlCardSelector] Agent error: {ex.Message}");
             }
@@ -170,7 +170,7 @@ public class RlCardSelector : ICardSelector
                     }
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Logger.Log($"[RlCardSelector] Agent error for card reward: {ex.Message}");
             }
@@ -256,7 +256,7 @@ public class RlCardSelector : ICardSelector
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.Log($"[RlCardSelector] Error parsing response: {ex.Message}");
         }

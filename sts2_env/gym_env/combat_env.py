@@ -9,9 +9,9 @@ import numpy as np
 from gymnasium import spaces
 
 from sts2_env.cards.base import reset_instance_counter
-from sts2_env.cards.ironclad import create_ironclad_starter_deck
+from sts2_env.characters.all import create_starting_deck, get_character
 from sts2_env.core.combat import CombatState
-from sts2_env.core.constants import ACTION_END_TURN, ACTION_SPACE_SIZE, IRONCLAD_STARTING_HP
+from sts2_env.core.constants import ACTION_END_TURN, ACTION_SPACE_SIZE
 from sts2_env.encounters.act1 import ALL_ACT1_ENCOUNTERS, EncounterSetup
 from sts2_env.core.rng import INT_MAX_EXCLUSIVE, Rng
 from sts2_env.gym_env.action_space import (
@@ -32,6 +32,12 @@ class STS2CombatEnv(gymnasium.Env):
     Observation: flat float32 vector encoding player state, hand, piles, enemies.
     Action: fixed discrete combat action space including cards, end turn, and potions.
 
+    ``character_id`` selects the starter deck, hit points, and starter relic.
+    ``ascension_level`` is stored on the combat so Act 1 encounters use that
+    level's monster numbers, and the combat-facing run modifiers are applied:
+    less gold at 3+, one fewer potion slot at 4+, and Ascender's Bane at 5+.
+    The default remains Ironclad at ascension 0.
+
     Episode end contract (Gymnasium termination convention): once ``step()``
     returns ``terminated=True`` or ``truncated=True`` the episode is over and
     the underlying combat is frozen -- no further internal state advances.
@@ -47,10 +53,12 @@ class STS2CombatEnv(gymnasium.Env):
     def __init__(
         self,
         encounter_pool: list[EncounterSetup] | None = None,
-        player_hp: int = IRONCLAD_STARTING_HP,
-        player_max_hp: int = IRONCLAD_STARTING_HP,
+        player_hp: int | None = None,
+        player_max_hp: int | None = None,
         max_turns: int = 200,
         render_mode: str | None = None,
+        character_id: str = "Ironclad",
+        ascension_level: int = 0,
     ):
         super().__init__()
         self.observation_space = spaces.Box(
@@ -58,8 +66,11 @@ class STS2CombatEnv(gymnasium.Env):
         )
         self.action_space = spaces.Discrete(ACTION_SPACE_SIZE)
         self.encounter_pool = encounter_pool or ALL_ACT1_ENCOUNTERS
-        self.player_hp = player_hp
-        self.player_max_hp = player_max_hp
+        character = get_character(character_id)
+        self.character_id = character.character_id
+        self.ascension_level = ascension_level
+        self.player_hp = character.starting_hp if player_hp is None else player_hp
+        self.player_max_hp = character.starting_hp if player_max_hp is None else player_max_hp
         self.max_turns = max_turns
         self.render_mode = render_mode
 
@@ -76,16 +87,17 @@ class STS2CombatEnv(gymnasium.Env):
         rng_seed = int(self.np_random.integers(0, INT_MAX_EXCLUSIVE))
         rng = Rng(rng_seed)
 
-        # Create deck
-        deck = create_ironclad_starter_deck()
-
-        # Create combat
+        deck, relics, gold, max_potion_slots = self._starting_loadout()
         self.combat = CombatState(
             player_hp=self.player_hp,
             player_max_hp=self.player_max_hp,
             deck=deck,
             rng_seed=rng_seed,
-            character_id="Ironclad",
+            relics=relics,
+            gold=gold,
+            character_id=self.character_id,
+            max_potion_slots=max_potion_slots,
+            ascension_level=self.ascension_level,
         )
 
         # Setup encounter
@@ -97,8 +109,31 @@ class STS2CombatEnv(gymnasium.Env):
         self.combat.start_combat()
 
         obs = encode_observation(self.combat)
-        info = {"action_mask": get_action_mask(self.combat)}
+        info = {
+            "action_mask": get_action_mask(self.combat),
+            "character_id": self.character_id,
+            "ascension_level": self.ascension_level,
+        }
         return obs, info
+
+    def _starting_loadout(self) -> tuple[list, list, int, int]:
+        """Starter deck, relic, gold, and potion slots for this character.
+
+        Mirrors the combat-facing pieces of ``RunState._apply_ascension_effects``:
+        A3 reduces starting gold, A4 removes a potion slot, and A5 adds
+        Ascender's Bane. Monster numbers come from ``CombatState.ascension_level``.
+        """
+        character = get_character(self.character_id)
+        deck = create_starting_deck(character.character_id)
+        if self.ascension_level >= 5:
+            from sts2_env.cards.status import make_ascenders_bane
+
+            deck.append(make_ascenders_bane())
+        gold = character.starting_gold
+        if self.ascension_level >= 3:
+            gold = round(gold * 0.75)
+        max_potion_slots = 2 if self.ascension_level >= 4 else 3
+        return deck, [character.starting_relic], gold, max_potion_slots
 
     def step(self, action: int):
         if self._episode_ended:
@@ -142,7 +177,11 @@ class STS2CombatEnv(gymnasium.Env):
             # final observation is returned as-is) and any later step() call
             # is rejected by the _episode_ended guard.
             self._episode_ended = True
-        info = {"action_mask": get_action_mask(self.combat)}
+        info = {
+            "action_mask": get_action_mask(self.combat),
+            "character_id": self.character_id,
+            "ascension_level": self.ascension_level,
+        }
 
         return obs, reward, terminated, truncated, info
 

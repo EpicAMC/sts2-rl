@@ -136,7 +136,7 @@ public class RlMapHandler : IScreenHandler, IHandler
                     chosenNode = random.NextItem(availableNodes);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Logger.Log($"[RlMap] Agent error: {ex.Message}, falling back to random");
                 chosenNode = random.NextItem(availableNodes);
@@ -145,8 +145,11 @@ public class RlMapHandler : IScreenHandler, IHandler
         else
         {
             Logger.Log("[RlMap] No agent connected, selecting random node");
+            await BridgeActionGate.HoldUntilCommitAsync(null, ct);
             chosenNode = random.NextItem(availableNodes);
         }
+
+        ct.ThrowIfCancellationRequested();
 
         // Wait for the node to be enabled and click it
         await WaitHelper.Until(() => chosenNode.IsEnabled, ct,

@@ -125,6 +125,22 @@ public class BridgeServer
     public async Task<string?> SendStateAndWaitForActionAsync(
         string stateJson, TimeSpan timeout, CancellationToken ct)
     {
+        BridgeActionGate.BeginCompute();
+        try
+        {
+            string? action = await ReceiveStateActionAsync(stateJson, timeout, ct);
+            return await BridgeActionGate.HoldUntilCommitAsync(action, ct);
+        }
+        catch
+        {
+            BridgeActionGate.SetIdle();
+            throw;
+        }
+    }
+
+    private async Task<string?> ReceiveStateActionAsync(
+        string stateJson, TimeSpan timeout, CancellationToken ct)
+    {
         string requestId = Interlocked.Increment(ref _requestCounter).ToString();
         TaskCompletionSource<string> tcs;
         lock (_pendingLock)
@@ -166,6 +182,21 @@ public class BridgeServer
     /// </summary>
     public async Task<string?> WaitForActionAsync(
         TimeSpan timeout, CancellationToken ct)
+    {
+        BridgeActionGate.BeginCompute();
+        try
+        {
+            string? action = await ReceiveNextActionAsync(timeout, ct);
+            return await BridgeActionGate.HoldUntilCommitAsync(action, ct);
+        }
+        catch
+        {
+            BridgeActionGate.SetIdle();
+            throw;
+        }
+    }
+
+    private async Task<string?> ReceiveNextActionAsync(TimeSpan timeout, CancellationToken ct)
     {
         TaskCompletionSource<string> tcs = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -210,6 +241,10 @@ public class BridgeServer
         }
         catch (OperationCanceledException)
         {
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             return null;
         }
         catch (Exception ex)
