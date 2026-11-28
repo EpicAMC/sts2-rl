@@ -16,6 +16,8 @@ from sts2_env.cards.ironclad_basic import make_strike_ironclad
 from sts2_env.core.combat import CombatState
 from sts2_env.core.enums import CardId, CardRarity
 from sts2_env.core.rng import Rng
+from sts2_env.gym_env.combat_env import encode_gym_combat
+from sts2_env.gym_env.observation import OBS_SIZE as COMBAT_OBS_SIZE
 from sts2_env.gym_env.run_env import (
     STS2RunEnv,
     DEFAULT_MAX_STEPS,
@@ -675,6 +677,28 @@ class TestObservationEncoding:
                 return
         pytest.skip("No combat phase reached")
 
+    def test_combat_slice_matches_encode_view(self, env):
+        """The combat prefix is ``encode_view`` for the selected player."""
+
+        obs, info = env.reset(seed=42)
+        rng = np.random.RandomState(42)
+        for _ in range(200):
+            if info.get("phase") == RunManager.PHASE_COMBAT:
+                combat = env._mgr.get_combat_state()
+                assert combat is not None
+                expected = encode_gym_combat(
+                    combat, player_id=env._combat_actor_id(combat)
+                )
+                np.testing.assert_array_equal(obs[:COMBAT_OBS_SIZE], expected)
+                return
+            mask = info["action_mask"]
+            valid = np.where(mask == 1)[0]
+            action = int(rng.choice(valid))
+            obs, _, terminated, truncated, info = env.step(action)
+            if terminated or truncated:
+                break
+        pytest.skip("No combat phase reached")
+
     def test_run_state_obs_always_present(self, seeded_env):
         """Run-state portion (last 20 dims) should have some non-zero values."""
         obs = seeded_env._encode_obs()
@@ -814,3 +838,100 @@ class TestEpisodeEndContract:
         obs, reward, terminated, truncated, info = env.step(0)
         assert terminated is False
         assert truncated is False
+
+
+def _run_fingerprint(env: STS2RunEnv):
+    mgr = env._mgr
+    combat = mgr.get_combat_state()
+    phase = mgr.phase
+    if combat is None:
+        return (phase, None)
+    choice = combat.pending_choice
+    choice_key = None
+    if choice is not None:
+        choice_key = (
+            tuple(sorted(choice.selected_indices)),
+            tuple(option.card.instance_id for option in choice.options),
+        )
+    return (
+        phase,
+        mgr.run_state.player.current_hp,
+        combat.is_over,
+        combat.turn_count,
+        combat.player.current_hp,
+        combat.energy,
+        tuple(card.instance_id for card in combat.hand),
+        tuple(enemy.current_hp for enemy in combat.enemies),
+        tuple(None if potion is None else potion.potion_id for potion in combat.potions),
+        choice_key,
+    )
+
+
+def _arm_run_combat(seed: int, *, enemy_hp: int) -> STS2RunEnv:
+    import sts2_env.potions.all  # noqa: F401
+    from sts2_env.potions.base import create_potion
+
+    env = STS2RunEnv(character_id="Ironclad", ascension_level=0, max_steps=DEFAULT_MAX_STEPS)
+    env.reset(seed=seed)
+    mgr = env._mgr
+    combat = CombatState(
+        player_hp=80,
+        player_max_hp=80,
+        deck=create_ironclad_starter_deck(),
+        rng_seed=seed,
+        character_id="Ironclad",
+    )
+    creature, ai = create_shrinker_beetle(Rng(seed))
+    combat.add_enemy(creature, ai)
+    combat.potions = [
+        create_potion("BlockPotion", slot=0),
+        create_potion("FirePotion", slot=1),
+        None,
+    ]
+    combat.start_combat()
+    combat.enemies[0].current_hp = enemy_hp
+    mgr._combat = combat
+    mgr._phase = RunManager.PHASE_COMBAT
+    return env
+
+
+class TestRunCombatStepUsesTheDecision:
+    """Mapped combat integers go through the command and match the old dispatch."""
+
+    def test_legal_integers_match_legacy_dispatch(self):
+        from sts2_env.agents.adapters import decision_from_combat
+        from sts2_env.agents.adapters.integer import action_from_index
+        from sts2_env.gym_env.action_space import get_action_mask
+
+        probe = _arm_run_combat(4, enemy_hp=80)
+        combat = probe._mgr.get_combat_state()
+        legal = [int(index) for index in np.where(get_action_mask(combat) == 1)[0]]
+        decision = decision_from_combat(combat, player_id=probe._mgr._selected_combat_player_id)
+        assert legal
+        assert all(action_from_index(index, decision) is not None for index in legal)
+
+        for index in legal:
+            via_agent = _arm_run_combat(4, enemy_hp=80)
+            via_legacy = _arm_run_combat(4, enemy_hp=80)
+            via_agent._step_combat(index)
+            via_legacy._step_combat_legacy(index)
+            assert _run_fingerprint(via_agent) == _run_fingerprint(via_legacy)
+
+    def test_lethal_potion_resolves_the_run(self):
+        from sts2_env.agents.actions import UsePotion
+        from sts2_env.agents.adapters import decision_from_combat
+        from sts2_env.agents.adapters.integer import action_from_index
+        from sts2_env.core.constants import ACTION_SPACE_SIZE
+
+        env = _arm_run_combat(4, enemy_hp=1)
+        combat = env._mgr.get_combat_state()
+        decision = decision_from_combat(combat, player_id=combat.combat_player_states[0].player_state.player_id)
+        potion_index = next(
+            index
+            for index in range(ACTION_SPACE_SIZE)
+            if isinstance((chosen := action_from_index(index, decision)), UsePotion)
+            and chosen.target_ref is not None
+        )
+        env._step_combat(potion_index)
+        assert env._mgr.phase != RunManager.PHASE_COMBAT
+        assert env._mgr.get_combat_state() is None

@@ -6,6 +6,8 @@ Each card has a registered effect function and a make_*() factory.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sts2_env.cards.base import CardInstance, _get_next_id, increase_base_damage
 from sts2_env.cards.registry import (
     register_after_card_entered_combat_hook,
@@ -21,8 +23,10 @@ from sts2_env.core.enums import (
 from sts2_env.core.damage import calculate_damage, apply_damage, calculate_block
 from sts2_env.core.hooks import modify_damage
 from sts2_env.core.creature import Creature
-from sts2_env.core.combat import CombatState
 from sts2_env.core.constants import MAX_HAND_SIZE
+
+if TYPE_CHECKING:
+    from sts2_env.core.combat import CombatState
 
 
 # ---------------------------------------------------------------------------

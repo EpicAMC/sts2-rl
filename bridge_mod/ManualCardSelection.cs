@@ -458,20 +458,14 @@ public static class ManualCardSelection
         var listed = new List<Dictionary<string, object>>();
         for (int i = 0; i < cards.Count; i++)
         {
-            CardModel card = cards[i];
-            var cardData = new Dictionary<string, object>
-            {
-                ["index"] = i,
-                ["id"] = card.Id.Entry,
-                ["type"] = card.Type.ToString(),
-            };
-            if (card.IsUpgraded)
-                cardData["upgraded"] = true;
+            Dictionary<string, object> cardData = RlCombatHandler.SerializeCard(cards[i]);
+            cardData["index"] = i;
             listed.Add(cardData);
         }
         return JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["type"] = NonCombatBridgeProtocol.CardSelectState,
+            ["snapshot_version"] = RlCombatHandler.SnapshotVersion,
             ["cards"] = listed,
             ["min_select"] = minSelect,
             ["max_select"] = maxSelect,

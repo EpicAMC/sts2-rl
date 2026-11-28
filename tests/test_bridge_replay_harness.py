@@ -300,6 +300,97 @@ def test_bridge_replay_recorder_normalizes_reward_screen_options():
     ]
 
 
+def test_snapshot_version_two_stays_out_of_the_parity_shape():
+    shared = {
+        "type": BridgeStateType.COMBAT_ACTION,
+        "player": {
+            "hp": 70,
+            "max_hp": 70,
+            "block": 0,
+            "energy": 3,
+            "max_energy": 3,
+            "powers": [],
+        },
+        "hand": [{
+            "id": "STRIKE_IRONCLAD",
+            "cost": 1,
+            "type": "Attack",
+            "target": "AnyEnemy",
+            "playable": True,
+            "base_damage": 6,
+            "base_block": 0,
+        }],
+        "enemies": [{
+            "id": "JAW_WORM",
+            "hp": 40,
+            "max_hp": 40,
+            "block": 0,
+            "is_alive": True,
+            "intent": "Attack",
+            "intent_damage": 11,
+            "intent_hits": 1,
+            "powers": [],
+        }],
+        "draw_pile_count": 0,
+        "discard_pile_count": 0,
+        "exhaust_pile_count": 0,
+        "draw_pile": [],
+        "discard_pile": [],
+        "potions": [{"slot": 0, "id": "BlockPotion"}],
+        "round": 1,
+    }
+    richer = {
+        **shared,
+        "snapshot_version": 2,
+        "relics": ["RING_OF_THE_SNAKE"],
+        "orbs": ["Lightning"],
+        "player": {**shared["player"], "stars": 0, "ref": "bridge:player:1"},
+        "hand": [{
+            **shared["hand"][0],
+            "ref": "bridge:card:7",
+            "star_cost": -1,
+            "keywords": ["Exhaust"],
+            "enchantments": [{"id": "Nimble", "amount": 2}],
+        }],
+        "enemies": [{
+            **shared["enemies"][0],
+            "ref": "bridge:enemy:3",
+            "intent": "ATTACK",
+            "intents": [
+                {"intent": "ATTACK", "damage": 11, "hits": 1},
+                {"intent": "BUFF"},
+            ],
+        }],
+    }
+    assert normalize_bridge_state(richer) == normalize_bridge_state(shared)
+
+    menu = normalize_bridge_state({
+        "type": BridgeStateType.CARD_SELECT,
+        "snapshot_version": 2,
+        "cards": [{
+            "index": 0,
+            "id": "STRIKE_IRONCLAD",
+            "type": "Attack",
+            "ref": "bridge:card:7",
+            "cost": 1,
+            "target": "AnyEnemy",
+            "playable": True,
+            "base_damage": 6,
+            "star_cost": -1,
+            "keywords": ["Exhaust"],
+            "upgraded": True,
+        }],
+        "min_select": 1,
+        "max_select": 1,
+    })
+    assert menu == {
+        "type": BridgeStateType.CARD_SELECT,
+        "cards": [{"id": "STRIKE_IRONCLAD", "type": "Attack", "upgraded": True}],
+        "min_select": 1,
+        "max_select": 1,
+    }
+
+
 def test_normalize_bridge_state_supports_reward_screen():
     state = normalize_bridge_state({
         "type": BridgeStateType.REWARD_SCREEN,

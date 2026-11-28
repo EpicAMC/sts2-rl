@@ -30,7 +30,7 @@ Observation space
 -----------------
 Flat ``float32`` vector of size ``RUN_OBS_SIZE`` (237).
 
-* Combat observation (202) -- reuses :func:`encode_observation`.
+* Combat observation (217) -- :func:`encode_gym_combat`, encoder ``combat_view_v1``.
 * Run-level state (20):
   - current_act, total_floor, and act_floor normalized by run scales (3)
   - player HP ratio and normalized gold                             (2)
@@ -59,6 +59,9 @@ import gymnasium
 import numpy as np
 from gymnasium import spaces
 
+from sts2_env.agents.actions import PlayCard
+from sts2_env.agents.adapters import apply, decision_from_combat
+from sts2_env.agents.adapters.integer import action_from_index
 from sts2_env.core.constants import (
     ACTION_SPACE_SIZE as COMBAT_ACTION_SPACE_SIZE,
     MAX_ENEMIES,
@@ -71,7 +74,8 @@ from sts2_env.gym_env.action_space import (
     get_action_mask,
     is_potion_action,
 )
-from sts2_env.gym_env.observation import OBS_SIZE as COMBAT_OBS_SIZE, encode_observation
+from sts2_env.gym_env.combat_env import encode_gym_combat
+from sts2_env.gym_env.observation import OBS_SIZE as COMBAT_OBS_SIZE
 from sts2_env.core.rng import INT_MAX_EXCLUSIVE
 from sts2_env.run.run_manager import RunManager
 
@@ -423,6 +427,7 @@ class STS2RunEnv(gymnasium.Env):
                         if state.player_state.player_id == selected_action.get("player_id"):
                             selected_owner = state.creature
                             break
+                # Combat bits are mask_from_legal. get_action_mask is that projection.
                 combat_mask = get_action_mask(combat, owner=selected_owner)
                 available_combat_slots = max(0, len(mask) - layout.combat_start)
                 n = min(len(combat_mask), layout.combat_size, available_combat_slots)
@@ -499,7 +504,13 @@ class STS2RunEnv(gymnasium.Env):
     # ------------------------------------------------------------------
 
     def _step_combat(self, action: int) -> None:
-        """Translate a unified action index into a RunManager combat action."""
+        """Translate a unified action index into a combat command.
+
+        Player select stays on ``take_action``. A mapped combat integer
+        becomes one ``CombatAction`` and is applied. An integer with no
+        legal row does nothing. :meth:`_step_combat_legacy` remains the rollback.
+        """
+
         layout = _LAYOUT
         mgr = self._mgr
         assert mgr is not None
@@ -518,38 +529,115 @@ class STS2RunEnv(gymnasium.Env):
             return
 
         local = max(0, min(action - layout.combat_start, layout.combat_size - 1))
+        self._apply_combat_command(combat, local)
+
+        if mgr.phase == RunManager.PHASE_COMBAT:
+            combat_now = mgr.get_combat_state()
+            if (
+                combat_now is not None
+                and not combat_now.is_over
+                and combat_now.turn_count > self.max_combat_turns
+            ):
+                mgr.run_state.player.current_hp = 0
+                mgr.run_state.lose_run()
+
+    def _combat_actor_id(self, combat) -> int | None:
+        """Player ``decision_from_combat`` and the combat observation share.
+
+        A selected id wins. Otherwise the first combat player, matching the
+        id ``_apply_combat_command`` used before this helper existed.
+        """
+
+        mgr = self._mgr
+        if mgr is None:
+            return None
+        player_id = mgr._selected_combat_player_id
+        if player_id is None and combat.combat_player_states:
+            player_id = combat.combat_player_states[0].player_state.player_id
+        return player_id
+
+    def _apply_combat_command(self, combat, local: int) -> bool:
+        """Apply one 115-wide integer. Return False when the adapter has no row."""
+
+        mgr = self._mgr
+        assert mgr is not None
+        player_id = self._combat_actor_id(combat)
+        decision = decision_from_combat(combat, player_id=player_id)
+        chosen = action_from_index(local, decision)
+        if chosen is None:
+            return False
+        ok = apply(combat, chosen, player_id=player_id)
+        if isinstance(chosen, PlayCard) and not ok and not mgr.is_over:
+            if mgr.phase == RunManager.PHASE_COMBAT:
+                combat_now = mgr.get_combat_state()
+                if combat_now is not None and not combat_now.is_over:
+                    mgr.take_action({"action": "end_turn"})
+            return True
+        if combat.is_over and mgr.phase == RunManager.PHASE_COMBAT:
+            mgr._resolve_combat_end()
+        return True
+
+    def _apply_combat_legacy(self, local: int) -> None:
+        """Previous combat dispatch for one 115-wide integer."""
+
+        mgr = self._mgr
+        assert mgr is not None
+        combat = mgr.get_combat_state()
+        if combat is None or combat.is_over:
+            return
         if combat.pending_choice is not None:
             if local == 0:
                 mgr.take_action({"action": "confirm_choice"})
             else:
                 mgr.take_action({"action": "choose", "index": local - 1})
-        else:
-            if is_potion_action(local):
-                slot_idx, target_idx = action_to_potion_and_target(local)
-                if slot_idx is not None:
-                    combat_now = mgr.get_combat_state()
-                    if combat_now is not None and not combat_now.is_over:
-                        combat_now.use_potion(slot_idx, target_index=target_idx)
-            else:
-                hand_idx, target_idx = action_to_card_and_target(local)
-
-                if hand_idx is None:
+            return
+        if is_potion_action(local):
+            slot_idx, target_idx = action_to_potion_and_target(local)
+            if slot_idx is not None:
+                combat_now = mgr.get_combat_state()
+                if combat_now is not None and not combat_now.is_over:
+                    combat_now.use_potion(slot_idx, target_index=target_idx)
+            return
+        hand_idx, target_idx = action_to_card_and_target(local)
+        if hand_idx is None:
+            mgr.take_action({"action": "end_turn"})
+            return
+        act: dict[str, Any] = {
+            "action": "play_card",
+            "hand_index": hand_idx,
+        }
+        if target_idx is not None:
+            act["target_index"] = target_idx
+        result = mgr.take_action(act)
+        if not result.get("success", True) and not mgr.is_over:
+            if mgr.phase == RunManager.PHASE_COMBAT:
+                combat2 = mgr.get_combat_state()
+                if combat2 is not None and not combat2.is_over:
                     mgr.take_action({"action": "end_turn"})
-                else:
-                    act: dict[str, Any] = {
-                        "action": "play_card",
-                        "hand_index": hand_idx,
-                    }
-                    if target_idx is not None:
-                        act["target_index"] = target_idx
-                    result = mgr.take_action(act)
-                    if not result.get("success", True) and not mgr.is_over:
-                        if mgr.phase == RunManager.PHASE_COMBAT:
-                            combat2 = mgr.get_combat_state()
-                            if combat2 is not None and not combat2.is_over:
-                                mgr.take_action({"action": "end_turn"})
 
-        # Force-end combat if it exceeds the turn limit.
+    def _step_combat_legacy(self, action: int) -> None:
+        """Previous ``_step_combat`` body, including player select and the turn limit."""
+
+        layout = _LAYOUT
+        mgr = self._mgr
+        assert mgr is not None
+        combat = mgr.get_combat_state()
+        if combat is None or combat.is_over:
+            return
+
+        if layout.player_select_start <= action < layout.player_select_start + layout.player_select_size:
+            select_actions = [
+                a for a in mgr.get_available_actions()
+                if a.get("action") == "select_player"
+            ]
+            idx = action - layout.player_select_start
+            if 0 <= idx < len(select_actions):
+                mgr.take_action(select_actions[idx])
+            return
+
+        local = max(0, min(action - layout.combat_start, layout.combat_size - 1))
+        self._apply_combat_legacy(local)
+
         if mgr.phase == RunManager.PHASE_COMBAT:
             combat_now = mgr.get_combat_state()
             if (
@@ -721,7 +809,7 @@ class STS2RunEnv(gymnasium.Env):
         # ---- Combat observation (217 dims) ----
         combat = mgr.get_combat_state()
         if combat is not None:
-            combat_obs = encode_observation(combat)
+            combat_obs = encode_gym_combat(combat, player_id=self._combat_actor_id(combat))
             n = min(len(combat_obs), COMBAT_OBS_SIZE)
             obs[:n] = combat_obs[:n]
 

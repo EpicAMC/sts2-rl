@@ -6,7 +6,6 @@ import numpy as np
 
 from sts2_env.core.combat import CombatState
 from sts2_env.core.creature import Creature
-from sts2_env.core.enums import PotionTargetType, TargetType
 from sts2_env.core.constants import (
     ACTION_END_TURN,
     ACTION_SPACE_SIZE,
@@ -58,67 +57,22 @@ def action_to_potion_and_target(action: int) -> tuple[int | None, int | None]:
 
 
 def get_action_mask(combat: CombatState, owner: Creature | None = None) -> np.ndarray:
-    """Return boolean mask of valid actions."""
-    mask = np.zeros(ACTION_SPACE_SIZE, dtype=np.int8)
-    acting_owner = owner or combat.primary_player
-    owner_state = combat.combat_player_state_for(acting_owner)
+    """Return the 115-wide mask for the simulator's legal rows.
 
-    if combat.is_over:
-        mask[ACTION_END_TURN] = 1
-        return mask
+    Bits are ``mask_from_legal``. A ``RANDOM_ENEMY`` card is the untargeted
+    hand slot. A finished fight is an empty mask. A multi-select option that
+    cannot be toggled has no bit. Hand slots past 9 and enemy slots past 4
+    stay on the legal list and have no bit.
+    """
 
-    if combat.pending_choice is not None:
-        if combat.pending_choice.can_confirm():
-            mask[ACTION_END_TURN] = 1
-        for i in range(min(combat.pending_choice.num_options, ACTION_SPACE_SIZE - 1)):
-            if combat.pending_choice.is_multi:
-                if combat.pending_choice.can_toggle(i):
-                    mask[1 + i] = 1
-            else:
-                mask[1 + i] = 1
-        return mask
+    from sts2_env.agents.adapters.integer import mask_from_legal
+    from sts2_env.agents.adapters.simulator import decision_from_combat
 
-    # Can always end turn
-    mask[ACTION_END_TURN] = 1
-
-    hand = owner_state.hand if owner_state is not None else combat.hand
-    for i in range(min(len(hand), MAX_HAND_SIZE)):
-        card = hand[i]
-        if not combat.can_play_card(card):
-            continue
-
-        target_type = card.target_type_for(acting_owner)
-        if target_type in (TargetType.SELF, TargetType.NONE, TargetType.ALL_ENEMIES, TargetType.ALL_ALLIES):
-            mask[1 + i] = 1
-        elif target_type in (TargetType.ANY_ENEMY, TargetType.RANDOM_ENEMY):
-            for j in range(min(len(combat.enemies), MAX_ENEMIES)):
-                if combat.enemies[j].is_alive:
-                    mask[1 + MAX_HAND_SIZE + i * MAX_ENEMIES + j] = 1
-        elif target_type == TargetType.ANY_ALLY:
-            allies = combat.get_player_allies_of(acting_owner)
-            for j in range(min(len(allies), MAX_ENEMIES)):
-                mask[1 + MAX_HAND_SIZE + i * MAX_ENEMIES + j] = 1
-
-    if ACTION_SPACE_SIZE > POTION_ACTION_START:
-        potions = owner_state.potions if owner_state is not None else combat.potions
-        for slot_idx in range(min(len(potions), MAX_POTION_SLOTS)):
-            potion = potions[slot_idx]
-            if potion is None:
-                continue
-
-            action_base = POTION_ACTION_START + slot_idx * POTION_TARGET_OPTIONS
-            if potion.target_type in (
-                PotionTargetType.SELF,
-                PotionTargetType.ANY_PLAYER,
-                PotionTargetType.ALL_ENEMIES,
-            ):
-                if combat.can_use_potion(slot_idx, owner=acting_owner):
-                    mask[action_base] = 1
-                continue
-
-            if potion.target_type == PotionTargetType.ANY_ENEMY:
-                for j in range(min(len(combat.enemies), MAX_ENEMIES)):
-                    if combat.can_use_potion(slot_idx, target_index=j, owner=acting_owner):
-                        mask[action_base + 1 + j] = 1
-
-    return mask
+    player_id = None
+    acting = owner if owner is not None else combat.primary_player
+    if acting is not None:
+        state = combat.combat_player_state_for(acting)
+        if state is not None:
+            player_id = state.player_state.player_id
+    decision = decision_from_combat(combat, player_id=player_id)
+    return mask_from_legal(decision.legal_actions, decision.state)

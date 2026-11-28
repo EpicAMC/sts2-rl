@@ -14,6 +14,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,6 +43,12 @@ public class RlCombatHandler : IRoomHandler, IHandler
 {
     private static readonly TimeSpan AgentTimeout = TimeSpan.FromSeconds(30);
     private const int MaxRlHandSlots = 10;
+
+    /// <summary>
+    /// Combat snapshots that carry <c>ref</c> and the stage-4 fields.
+    /// Version 1 messages omit the key. The Python adapter still parses those.
+    /// </summary>
+    internal const int SnapshotVersion = 2;
 
     /// <summary>
     /// Auto modes wait until the queued play finishes, then move on.
@@ -527,7 +534,10 @@ public class RlCombatHandler : IRoomHandler, IHandler
                 ["block"] = playerCreature.Block,
                 ["energy"] = pcs?.Energy ?? 0,
                 ["max_energy"] = pcs?.MaxEnergy ?? 3,
+                ["ref"] = BridgeCombatRefs.Creature(playerCreature, player: true),
             };
+            if (pcs != null)
+                TrySet(playerObj, "stars", () => pcs.Stars);
 
             // Player potions (empty slots are skipped by Player.Potions)
             var potionList = new List<Dictionary<string, object>>();
@@ -582,6 +592,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
             var state = new Dictionary<string, object>
             {
                 ["type"] = "combat_action",
+                ["snapshot_version"] = SnapshotVersion,
                 ["player"] = playerObj,
                 ["hand"] = handCards,
                 ["enemies"] = enemies,
@@ -596,6 +607,9 @@ public class RlCombatHandler : IRoomHandler, IHandler
                 ["floor"] = runState?.TotalFloor ?? 0,
                 ["act"] = (runState?.CurrentActIndex ?? 0) + 1,
             };
+            TrySet(state, "relics", () => player.Relics.Select(relic => relic.Id.Entry).ToList());
+            if (pcs != null)
+                TrySet(state, "orbs", () => pcs.OrbQueue.Orbs.Select(orb => orb.Id.Entry).ToList());
 
             return JsonSerializer.Serialize(state);
         }
@@ -606,7 +620,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
         }
     }
 
-    private Dictionary<string, object> SerializeCard(CardModel card)
+    internal static Dictionary<string, object> SerializeCard(CardModel card)
     {
         int cost;
         try
@@ -623,6 +637,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
         var result = new Dictionary<string, object>
         {
             ["id"] = card.Id.Entry,
+            ["ref"] = BridgeCombatRefs.Card(card),
             ["cost"] = cost,
             ["type"] = card.Type.ToString(),
             ["target"] = card.TargetType.ToString(),
@@ -632,7 +647,57 @@ public class RlCombatHandler : IRoomHandler, IHandler
         if (card.IsUpgraded)
             result["upgraded"] = true;
 
+        TrySet(result, "base_damage", () => DynamicBase(card, "Damage"));
+        TrySet(result, "base_block", () => DynamicBase(card, "Block"));
+        TrySet(result, "star_cost", () => card.GetStarCostWithModifiers());
+        TrySet(result, "keywords", () => CardKeywords(card));
+        TrySet(result, "enchantments", () => CardEnchantments(card));
+
         return result;
+    }
+
+    private static object? DynamicBase(CardModel card, string name)
+    {
+        if (!card.DynamicVars.TryGetValue(name, out var variable) || variable == null)
+            return null;
+        return (int)variable.BaseValue;
+    }
+
+    private static List<string> CardKeywords(CardModel card)
+    {
+        return card.Keywords
+            .Where(keyword => keyword != CardKeyword.None)
+            .Select(keyword => keyword.ToString())
+            .Distinct()
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static List<Dictionary<string, object>> CardEnchantments(CardModel card)
+    {
+        var enchantments = new List<Dictionary<string, object>>();
+        if (card.Enchantment == null)
+            return enchantments;
+        enchantments.Add(new Dictionary<string, object>
+        {
+            ["id"] = card.Enchantment.Id.Entry,
+            ["amount"] = card.Enchantment.Amount,
+        });
+        return enchantments;
+    }
+
+    private static void TrySet(Dictionary<string, object> target, string key, Func<object?> value)
+    {
+        try
+        {
+            object? got = value();
+            if (got != null)
+                target[key] = got;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Log($"[RlCombat] Snapshot field {key} skipped: {ex.Message}");
+        }
     }
 
     private Dictionary<string, object> SerializeEnemy(Creature enemy)
@@ -640,6 +705,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
         var data = new Dictionary<string, object>
         {
             ["id"] = enemy.IsMonster ? enemy.Monster!.Id.Entry : "UNKNOWN",
+            ["ref"] = BridgeCombatRefs.Creature(enemy, player: false),
             ["hp"] = enemy.CurrentHp,
             ["max_hp"] = enemy.MaxHp,
             ["block"] = enemy.Block,
@@ -667,25 +733,16 @@ public class RlCombatHandler : IRoomHandler, IHandler
                 var nextMove = enemy.Monster.NextMove;
                 if (nextMove?.Intents != null && nextMove.Intents.Count > 0)
                 {
-                    AbstractIntent firstIntent = nextMove.Intents[0];
-                    data["intent"] = firstIntent.IntentType.ToString();
+                    var intents = new List<Dictionary<string, object>>();
+                    foreach (AbstractIntent intent in nextMove.Intents)
+                        intents.Add(SerializeIntent(intent, enemy));
+                    data["intents"] = intents;
+                    data["intent"] = intents[0]["intent"];
                     data["intent_move_id"] = nextMove.Id;
-
-                    if (firstIntent is AttackIntent attackIntent)
-                    {
-                        ICombatState cs = enemy.CombatState;
-                        if (cs != null)
-                        {
-                            try
-                            {
-                                data["intent_damage"] = attackIntent.GetSingleDamage(
-                                    cs.PlayerCreatures, enemy);
-                                data["intent_hits"] = attackIntent.Repeats > 0
-                                    ? attackIntent.Repeats : 1;
-                            }
-                            catch { }
-                        }
-                    }
+                    if (intents[0].TryGetValue("damage", out object? damage))
+                        data["intent_damage"] = damage;
+                    if (intents[0].TryGetValue("hits", out object? hits))
+                        data["intent_hits"] = hits;
                 }
             }
             catch
@@ -695,6 +752,51 @@ public class RlCombatHandler : IRoomHandler, IHandler
         }
 
         return data;
+    }
+
+    private static Dictionary<string, object> SerializeIntent(AbstractIntent intent, Creature enemy)
+    {
+        var row = new Dictionary<string, object>
+        {
+            ["intent"] = IntentWireName(intent),
+        };
+        if (intent is not AttackIntent attack)
+            return row;
+
+        try
+        {
+            ICombatState? combatState = enemy.CombatState;
+            if (combatState == null)
+                return row;
+            row["damage"] = attack.GetSingleDamage(combatState.PlayerCreatures, enemy);
+            row["hits"] = attack.Repeats > 0 ? attack.Repeats : 1;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        return row;
+    }
+
+    /// <summary>
+    /// <see cref="IntentType"/> is PascalCase (<c>DebuffStrong</c>). The Python
+    /// <c>IntentName</c> constants are <c>DEBUFF_STRONG</c>. A multi-attack is
+    /// still <see cref="IntentType.Attack"/> on the intent object.
+    /// </summary>
+    private static string IntentWireName(AbstractIntent intent)
+    {
+        if (intent is MultiAttackIntent)
+            return "MULTI_ATTACK";
+
+        string raw = intent.IntentType.ToString();
+        var chars = new System.Text.StringBuilder(raw.Length + 4);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(raw[i]) && char.IsLower(raw[i - 1]))
+                chars.Append('_');
+            chars.Append(char.ToUpperInvariant(raw[i]));
+        }
+        return chars.ToString();
     }
 
     private static List<Dictionary<string, object>> SerializePotions(Player player)
@@ -768,5 +870,47 @@ public class RlCombatHandler : IRoomHandler, IHandler
         if (potions.Any(p => p.TryGetValue("can_use", out object? canUse) && canUse is bool b && b))
             actions.Add("POTION");
         return actions;
+    }
+}
+
+/// <summary>
+/// Monotonic copy ids for one game process. The id stays on the live
+/// <see cref="CardModel"/> or <see cref="Creature"/>, so a card keeps its
+/// <c>ref</c> when the hand is reordered. It is not <c>instance_id</c>.
+/// </summary>
+internal static class BridgeCombatRefs
+{
+    private sealed class Slot
+    {
+        public int Value;
+    }
+
+    private static readonly ConditionalWeakTable<CardModel, Slot> Cards = new();
+    private static readonly ConditionalWeakTable<Creature, Slot> Creatures = new();
+    private static readonly object Gate = new();
+    private static int _nextCard;
+    private static int _nextCreature;
+
+    public static string Card(CardModel card)
+    {
+        lock (Gate)
+        {
+            Slot slot = Cards.GetOrCreateValue(card);
+            if (slot.Value == 0)
+                slot.Value = ++_nextCard;
+            return "bridge:card:" + slot.Value;
+        }
+    }
+
+    public static string Creature(Creature creature, bool player)
+    {
+        lock (Gate)
+        {
+            Slot slot = Creatures.GetOrCreateValue(creature);
+            if (slot.Value == 0)
+                slot.Value = ++_nextCreature;
+            string kind = player ? "player" : "enemy";
+            return "bridge:" + kind + ":" + slot.Value;
+        }
     }
 }

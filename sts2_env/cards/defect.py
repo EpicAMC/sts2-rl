@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sts2_env.cards.base import (
     CardInstance,
     _get_next_id,
@@ -23,7 +25,9 @@ from sts2_env.core.enums import (
 from sts2_env.core.damage import calculate_damage, apply_damage, calculate_block
 from sts2_env.core.hooks import fire_after_block_gained
 from sts2_env.core.creature import Creature
-from sts2_env.core.combat import CombatState
+
+if TYPE_CHECKING:
+    from sts2_env.core.combat import CombatState
 
 
 STRIKE_DEFECT_COST = 1

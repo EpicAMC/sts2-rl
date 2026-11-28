@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sts2_env.cards.base import CardInstance, _get_next_id
 from sts2_env.cards.enchantments import apply_static_enchantment
 from sts2_env.cards.registry import (
@@ -16,7 +18,9 @@ from sts2_env.core.enums import (
 from sts2_env.core.damage import calculate_damage, apply_damage, calculate_block
 from sts2_env.core.hooks import fire_after_block_gained
 from sts2_env.core.creature import Creature
-from sts2_env.core.combat import CombatState
+
+if TYPE_CHECKING:
+    from sts2_env.core.combat import CombatState
 
 
 # LeadingStrike.cs: new CardsVar("Shivs", 2) — base and upgraded both create 2 Shivs.

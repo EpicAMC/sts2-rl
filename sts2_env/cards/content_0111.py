@@ -6,13 +6,14 @@ skip them through CardMultiplayerConstraint on the decompiled card model.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sts2_env.cards.base import CardInstance, _get_next_id
 from sts2_env.cards.registry import (
     register_after_card_entered_combat_hook,
     register_after_card_exhausted_hook,
     register_effect,
 )
-from sts2_env.core.combat import CombatState
 from sts2_env.core.creature import Creature
 from sts2_env.core.damage import apply_damage, calculate_block, calculate_damage
 from sts2_env.core.enums import (
@@ -25,6 +26,9 @@ from sts2_env.core.enums import (
     TargetType,
     ValueProp,
 )
+
+if TYPE_CHECKING:
+    from sts2_env.core.combat import CombatState
 
 def _owner(card: CardInstance, combat: CombatState) -> Creature:
     return getattr(card, "owner", None) or combat.player

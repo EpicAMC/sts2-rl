@@ -1,33 +1,47 @@
-"""Agent runner: connects a trained RL model to the real STS2 game.
+"""Agent runner: connects a combat agent to the real STS2 game.
 
 Main loop:
   1. Connect to the game via TCP (bridge mod must be installed & running)
-  2. Load a trained MaskablePPO model
-  3. Receive game state -> encode observation -> model.predict -> send action
-  4. Handle all game phases (combat, map, rewards, shop, rest, events)
+  2. Load ``MaskablePPOCombatAgent`` when ``--model-path`` is set
+  3. Receive a combat state, ask the agent, and send the wire action
+  4. Handle map, reward, shop, rest, and event phases with heuristics
+
+Combat and in-combat card menus go through ``CombatAgent``. With no model the
+runner plays at random and still answers a card menu with the first-card
+heuristic. ``--legacy-combat`` keeps the encode / mask / decode loop.
 
 Usage:
   python -m sts2_env.bridge.agent_runner --model-path models/combat_ppo.zip
-  python -m sts2_env.bridge.agent_runner --model-path models/combat_ppo.zip --port 9002
-
-The agent uses the trained model for combat decisions and simple heuristics
-for non-combat decisions (map navigation, card rewards, etc.).
+  python -m sts2_env.bridge.agent_runner --port 9002
+  python -m sts2_env.bridge.agent_runner --legacy-combat --model-path models/combat_ppo.zip
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
-
-import numpy as np
 import sys
-from pathlib import Path
 import time
+import uuid
+from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from sts2_env.agents.actions import CombatAction
+from sts2_env.agents.adapters import decision_from_bridge
+from sts2_env.agents.adapters.bridge import to_client_payload
+from sts2_env.agents.decision import CombatDecision
+from sts2_env.agents.policies.heuristic import HeuristicCombatAgent
+from sts2_env.agents.policies.random import RandomCombatAgent
+from sts2_env.agents.protocol import CombatAgent
+from sts2_env.agents.record import decision_to_dict
+from sts2_env.agents.view import CombatView
 from sts2_env.bridge.client import STS2GameClient
 from sts2_env.bridge.protocol import (
     ActionType,
+    BridgeAction,
     BridgeStateType,
     MSG_TYPE_ERROR,
     MSG_TYPE_GAME_STATE,
@@ -87,14 +101,24 @@ BOSS_RELIC_PICK_ACTION = "pick_relic"
 
 
 def load_model(model_path: str) -> Any:
-    """Load a trained MaskablePPO model.
+    """Load a trained MaskablePPO model for ``--legacy-combat``.
 
-    Args:
-        model_path: Path to the saved model (.zip file).
-
-    Returns:
-        Loaded MaskablePPO model instance.
+    That path always encodes with ``StateAdapter``, which is
+    ``legacy_bridge`` / ``combat_v1``. A sidecar that names another encoder
+    or action layout is refused. A raw zip with no sidecar still loads.
+    The live combat path uses ``_load_combat_agent`` instead, and only when
+    ``--model-path`` is set, so a no-model run does not import sb3.
     """
+    from sts2_env.agents.adapters.integer import ACTION_LAYOUT_COMBAT_V1
+    from sts2_env.agents.adapters.vector import ENCODER_LEGACY_BRIDGE
+    from sts2_env.agents.checkpoint import read_checkpoint
+
+    spec = read_checkpoint(model_path)
+    if spec.encoder != ENCODER_LEGACY_BRIDGE or spec.action_layout != ACTION_LAYOUT_COMBAT_V1:
+        raise ValueError(
+            f"{model_path} is {spec.encoder}/{spec.action_layout}; "
+            "--legacy-combat only runs legacy_bridge/combat_v1"
+        )
     try:
         from sb3_contrib import MaskablePPO
     except ImportError:
@@ -109,29 +133,97 @@ def load_model(model_path: str) -> Any:
     return model
 
 
+def _load_combat_agent(model_path: str, *, deterministic: bool) -> CombatAgent:
+    """Load a zip as ``MaskablePPOCombatAgent``. The sidecar selects the encoder."""
+
+    from sts2_env.agents.policies.maskable_ppo import MaskablePPOCombatAgent
+
+    logger.info("Loading combat agent from %s", model_path)
+    agent = MaskablePPOCombatAgent.from_zip(model_path, deterministic=deterministic)
+    logger.info("Combat agent loaded (%s / %s).", agent.encoder, agent.action_layout)
+    return agent
+
+
+class _NoModelCombatAgent:
+    """Random legal plays. An open card menu stays on the first-card heuristic."""
+
+    def __init__(self) -> None:
+        self._random = RandomCombatAgent()
+        self._choices = HeuristicCombatAgent()
+
+    def act(self, decision: CombatDecision) -> CombatAction:
+        if decision.state.choice is not None:
+            return self._choices.act(decision)
+        return self._random.act(decision)
+
+
+class _DecisionLog:
+    """One ``decision_to_dict`` object per line, beside the replay trace.
+
+    The parity trace stays a ``BridgeReplayTrace``. This file is the sibling
+    ``*.decisions.jsonl``.
+    """
+
+    def __init__(self, replay_path: str | Path) -> None:
+        replay = Path(replay_path)
+        replay.parent.mkdir(parents=True, exist_ok=True)
+        self.path = replay.with_suffix(".decisions.jsonl")
+        self.path.write_text("", encoding="utf-8")
+
+    def append(self, record: dict[str, Any]) -> None:
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+    def rotate(self, replay_path: str | Path) -> None:
+        """Copy the current run beside a harvested trace, then start a new file."""
+
+        target = Path(replay_path).with_suffix(".decisions.jsonl")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists() and self.path.stat().st_size:
+            target.write_text(self.path.read_text(encoding="utf-8"), encoding="utf-8")
+        self.path.write_text("", encoding="utf-8")
+
+
+def _new_episode_id() -> str:
+    return f"bridge-{uuid.uuid4().hex}"
+
+
 def run_agent(
-    model_path: str,
+    model_path: str | None,
     host: str = "127.0.0.1",
     port: int = 9002,
     deterministic: bool = True,
     verbose: bool = False,
     record_replay_path: str | None = None,
     replay_factory: str | None = None,
+    legacy_combat: bool = False,
 ) -> None:
     """Main agent loop.
 
-    Connects to the game, loads the model, and plays indefinitely
-    until disconnected or interrupted.
-
-    Args:
-        model_path: Path to saved MaskablePPO model.
-        host: Bridge server host.
-        port: Bridge server port.
-        deterministic: Whether to use deterministic action selection.
-        verbose: Whether to log every action taken.
+    Connects to the game, loads the combat agent, and plays until
+    disconnected or interrupted. ``legacy_combat`` keeps the previous
+    observation, mask, and decode path.
     """
-    model = load_model(model_path) if model_path else None
-    adapter = StateAdapter()
+    agent: CombatAgent | None = None
+    model = None
+    adapter: StateAdapter | None = None
+    agent_name = "maskable_ppo" if model_path else "random"
+    if legacy_combat:
+        model = load_model(model_path) if model_path else None
+        adapter = StateAdapter()
+        logger.info("Combat decisions use the legacy encode/mask/decode path.")
+    elif model_path:
+        agent = _load_combat_agent(model_path, deterministic=deterministic)
+    else:
+        agent = _NoModelCombatAgent()
+        logger.info("Combat decisions use RandomCombatAgent.")
+
+    decision_log: _DecisionLog | None = None
+    if record_replay_path is not None:
+        Path(record_replay_path).parent.mkdir(parents=True, exist_ok=True)
+        if not legacy_combat:
+            decision_log = _DecisionLog(record_replay_path)
+            logger.info("Recording combat decisions to %s", decision_log.path)
 
     logger.info("Connecting to STS2 at %s:%d...", host, port)
 
@@ -154,6 +246,10 @@ def run_agent(
         step_count = 0
         combat_count = 0
         harvest_index = 0
+        episode_id = _new_episode_id()
+        decision_index = 0
+        in_combat = False
+        base_state: CombatView | None = None
 
         try:
             while True:
@@ -175,7 +271,11 @@ def run_agent(
                     continue
 
                 msg_type = state.get("type", "")
-                phase = _phase_for_state(state)
+                phase = _phase_for_state(
+                    state,
+                    in_combat=in_combat,
+                    legacy_combat=legacy_combat,
+                )
                 step_count += 1
 
                 if verbose and step_count % 10 == 1:
@@ -199,51 +299,52 @@ def run_agent(
                         # The mod returns to the main menu and starts the next
                         # seeded run automatically; start a fresh trace for it.
                         client.reset_trace()
+                        if decision_log is not None:
+                            decision_log.rotate(per_run_path)
+                    episode_id = _new_episode_id()
+                    decision_index = 0
+                    in_combat = False
+                    base_state = None
                     continue
                 if phase == MSG_TYPE_ERROR:
                     logger.warning("Game error: %s", state.get("message", ""))
                     continue
 
+                if phase in Phase.NON_COMBAT_PHASES:
+                    in_combat = False
+                    base_state = None
+
                 if phase in Phase.COMBAT_PHASES:
-                    # ---- Combat: use trained model or random ----
-                    obs = adapter.encode_observation(state)
-                    mask = adapter.compute_action_mask(state)
-
-                    # Ensure at least one action is valid
-                    if mask.sum() == 0:
-                        logger.warning("No valid actions! Defaulting to END_TURN.")
-                        client.end_turn()
-                        continue
-
-                    if model is not None:
-                        action, _states = model.predict(
-                            obs,
-                            action_masks=mask,
+                    if legacy_combat:
+                        if adapter is None:
+                            raise RuntimeError("legacy combat requires a state adapter")
+                        _run_combat_legacy(
+                            client,
+                            state,
+                            model,
+                            adapter,
                             deterministic=deterministic,
+                            verbose=verbose,
                         )
-                        action_int = int(action)
+                        in_combat = True
                     else:
-                        # Random valid action
-                        valid_actions = np.where(mask)[0]
-                        action_int = int(np.random.choice(valid_actions))
-
-                    decoded = adapter.decode_action(action_int, state)
-
-                    if verbose:
-                        _log_combat_action(state, action_int, decoded)
-
-                    if decoded["type"] == ActionType.END_TURN:
-                        client.end_turn()
-                    elif decoded.get("out_of_hand"):
-                        client.use_potion(
-                            decoded.get("slot", decoded.get("potion_slot", -1)),
-                            decoded.get("target_index", -1),
+                        if agent is None:
+                            raise RuntimeError("combat agent was not loaded")
+                        view = _run_combat_agent(
+                            client,
+                            state,
+                            agent,
+                            episode_id=episode_id,
+                            base_state=base_state,
+                            decision_index=decision_index,
+                            agent_name=agent_name,
+                            verbose=verbose,
+                            decision_log=decision_log,
                         )
-                    else:
-                        client.play_card(
-                            decoded["card_index"],
-                            decoded.get("target_index", -1),
-                        )
+                        decision_index += 1
+                        if msg_type != BridgeStateType.CARD_SELECT:
+                            base_state = view
+                            in_combat = True
 
                 elif phase == Phase.MAP_SELECT:
                     choice = _pick_map_node(state)
@@ -330,10 +431,14 @@ def run_agent(
                     and step_count % 50 == 0
                 ):
                     client.save(record_replay_path)
+        except KeyboardInterrupt:
+            logger.info("Interrupted. Saving the recording.")
         finally:
             if isinstance(client, BridgeReplayRecorder):
                 saved_path = client.save(record_replay_path)
                 logger.info("Saved bridge replay trace to %s", saved_path)
+                if decision_log is not None:
+                    logger.info("Saved combat decisions to %s", decision_log.path)
 
 
 # ----------------------------------------------------------------
@@ -341,8 +446,136 @@ def run_agent(
 # ----------------------------------------------------------------
 
 
-def _phase_for_state(state: dict[str, Any]) -> str:
+def _run_combat_legacy(
+    client: Any,
+    state: dict[str, Any],
+    model: Any,
+    adapter: StateAdapter,
+    *,
+    deterministic: bool,
+    verbose: bool,
+) -> None:
+    """Today's encode / mask / predict / decode path. Selected by ``--legacy-combat``."""
+
+    obs = adapter.encode_observation(state)
+    mask = adapter.compute_action_mask(state)
+    if mask.sum() == 0:
+        logger.warning("No valid actions! Defaulting to END_TURN.")
+        client.end_turn()
+        return
+
+    if model is not None:
+        action, _states = model.predict(
+            obs,
+            action_masks=mask,
+            deterministic=deterministic,
+        )
+        action_int = int(action)
+    else:
+        valid_actions = np.where(mask)[0]
+        action_int = int(np.random.choice(valid_actions))
+
+    decoded = adapter.decode_action(action_int, state)
+    if verbose:
+        _log_combat_action(state, action_int, decoded)
+
+    if decoded["type"] == ActionType.END_TURN:
+        client.end_turn()
+    elif decoded.get("out_of_hand"):
+        client.use_potion(
+            decoded.get("slot", decoded.get("potion_slot", -1)),
+            decoded.get("target_index", -1),
+        )
+    else:
+        client.play_card(
+            decoded["card_index"],
+            decoded.get("target_index", -1),
+        )
+
+
+def _run_combat_agent(
+    client: Any,
+    state: dict[str, Any],
+    agent: CombatAgent,
+    *,
+    episode_id: str,
+    base_state: CombatView | None,
+    decision_index: int,
+    agent_name: str | None,
+    verbose: bool,
+    decision_log: _DecisionLog | None,
+) -> CombatView:
+    """Build a bridge decision, ask the agent, and send the wire dict.
+
+    A ``card_select`` uses ``base_state`` when the fight was already seen.
+    A bare menu leaves that argument ``None`` and the adapter fills the
+    placeholder creature.
+    """
+
+    menu_base = base_state if state.get("type") == BridgeStateType.CARD_SELECT else None
+    decision = decision_from_bridge(state, episode_id=episode_id, base_state=menu_base)
+    if not decision.legal_actions:
+        if decision.state.choice is not None:
+            client.skip()
+        else:
+            logger.warning("No legal combat actions. Ending the turn.")
+            client.end_turn()
+        return decision.state
+
+    chosen = agent.act(decision)
+    wire = to_client_payload(decision.state, chosen)
+    if verbose:
+        logger.info("COMBAT -> %s", wire)
+    _send_wire(client, wire)
+    if decision_log is not None:
+        decision_log.append(
+            decision_to_dict(
+                decision,
+                chosen=chosen,
+                decision_index=decision_index,
+                agent=agent_name,
+            )
+        )
+    return decision.state
+
+
+def _send_wire(client: Any, wire: dict[str, Any]) -> None:
+    """Call the client method the wire dict already names."""
+
+    action = wire.get("action")
+    if action == BridgeAction.END_TURN:
+        client.end_turn()
+    elif action == BridgeAction.PLAY:
+        client.play_card(int(wire["card_index"]), int(wire.get("target_index", -1)))
+    elif action == BridgeAction.POTION:
+        client.use_potion(int(wire["slot"]), int(wire.get("target_index", -1)))
+    elif action == BridgeAction.CHOOSE:
+        if "indexes" in wire:
+            client.choose_many([int(index) for index in wire["indexes"]])
+        else:
+            client.choose(int(wire["index"]))
+    elif action == BridgeAction.SKIP:
+        client.skip()
+    else:
+        raise ValueError(f"unsupported combat wire action {action!r}")
+
+
+def _phase_for_state(
+    state: dict[str, Any],
+    *,
+    in_combat: bool = False,
+    legacy_combat: bool = False,
+) -> str:
+    """Map a bridge message to a phase.
+
+    An in-combat ``card_select`` joins the combat agent. Reward screens,
+    bundles, and ``card_reward`` stay on the reward heuristic. ``--legacy-combat``
+    keeps every ``card_select`` on that heuristic.
+    """
+
     msg_type = state.get("type", "")
+    if msg_type == BridgeStateType.CARD_SELECT and in_combat and not legacy_combat:
+        return Phase.COMBAT_PLAY
     return {
         BridgeStateType.COMBAT_ACTION: Phase.COMBAT_PLAY,
         MSG_TYPE_GAME_STATE: state.get("phase", Phase.UNKNOWN),
@@ -726,6 +959,15 @@ def main() -> None:
         default=None,
         help="Optional module:function factory to store in replay metadata for later comparison.",
     )
+    parser.add_argument(
+        "--legacy-combat",
+        action="store_true",
+        default=False,
+        help=(
+            "Decide combat with encode_observation, compute_action_mask, and "
+            "decode_action. The default path uses the combat agent."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -745,6 +987,7 @@ def main() -> None:
         verbose=args.verbose,
         record_replay_path=args.record_replay,
         replay_factory=args.replay_factory,
+        legacy_combat=args.legacy_combat,
     )
 
 

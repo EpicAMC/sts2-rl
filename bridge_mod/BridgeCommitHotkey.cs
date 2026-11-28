@@ -1,9 +1,12 @@
 // BridgeCommitHotkey.cs -- Space commits the agent's suggestion from the game window.
 //
 // The game handles Space in _UnhandledInput (peek / select). _Input runs first,
-// so a pending suggestion takes the key before that peek.
+// so a ready in-combat suggestion takes the key before that peek. Outside
+// combat the key is left for the game. A press before the suggestion is ready
+// does not latch a commit.
 
 using Godot;
+using MegaCrit.Sts2.Core.Combat;
 
 namespace STS2BridgeMod;
 
@@ -18,10 +21,8 @@ public partial class BridgeCommitHotkey : Node
 
     public override void _Process(double delta)
     {
-        bool watch = BridgeAutomation.Mode == BridgeAutomationMode.Manual
-            || BridgeActionGate.Phase != BridgeActionPhase.Idle;
         bool down = Input.IsPhysicalKeyPressed(Key.Space);
-        if (watch && down && !_spaceWasDown)
+        if (down && !_spaceWasDown && AcceptsCommit())
         {
             BridgeActionGate.RequestCommit();
         }
@@ -43,16 +44,32 @@ public partial class BridgeCommitHotkey : Node
         {
             return false;
         }
+        if (!InCombat())
+        {
+            return false;
+        }
         bool take = BridgeAutomation.Mode == BridgeAutomationMode.Manual
             || BridgeActionGate.Phase != BridgeActionPhase.Idle;
         if (!take)
         {
             return false;
         }
-        if (key.Pressed && !key.Echo)
+        if (key.Pressed && !key.Echo && AcceptsCommit())
         {
             BridgeActionGate.RequestCommit();
         }
         return true;
+    }
+
+    private static bool AcceptsCommit()
+    {
+        return InCombat()
+            && BridgeAutomation.Mode == BridgeAutomationMode.Manual
+            && BridgeActionGate.Phase == BridgeActionPhase.Ready;
+    }
+
+    private static bool InCombat()
+    {
+        return CombatManager.Instance.IsInProgress;
     }
 }

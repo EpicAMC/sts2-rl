@@ -1,9 +1,9 @@
 // BridgeActionGate.cs -- holds an agent suggestion until Space commits it.
 //
 // Manual mode waits for a Space key press. The other modes play the suggestion
-// as soon as it arrives. A press during compute commits that suggestion when
-// it arrives. A key that merely reads as held does not count: that was
-// committing every action immediately.
+// as soon as it arrives. A press before the suggestion is ready is ignored, so
+// it does not commit that suggestion when it arrives. A key that merely reads
+// as held does not count: that was committing every action immediately.
 
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +27,10 @@ public static class BridgeActionGate
 
     public static void RequestCommit()
     {
+        if (Phase != BridgeActionPhase.Ready)
+        {
+            return;
+        }
         Interlocked.Exchange(ref _commit, 1);
     }
 
@@ -44,6 +48,8 @@ public static class BridgeActionGate
     {
         if (BridgeAutomation.Mode == BridgeAutomationMode.Manual)
             BridgeSuggestionHighlight.Arm(action);
+        // Drop a Space press that arrived while this suggestion was still computing.
+        Interlocked.Exchange(ref _commit, 0);
         Volatile.Write(ref _phase, (int)BridgeActionPhase.Ready);
         try
         {

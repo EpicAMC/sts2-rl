@@ -9,7 +9,7 @@ import numpy as np
 
 import gymnasium
 
-from sts2_env.gym_env.combat_env import STS2CombatEnv
+from sts2_env.gym_env.combat_env import STS2CombatEnv, encode_gym_combat
 from sts2_env.gym_env.observation import (
     ENEMY_FEATURES,
     INTENT_TYPES,
@@ -418,6 +418,41 @@ def _intent_slot_vec(obs: np.ndarray, slot: int) -> np.ndarray:
     return obs[base:base + NUM_INTENT_TYPES + 2]
 
 
+class TestCombatObservationUsesEncodeView:
+    """The gym vector is ``encode_view``, encoder id ``combat_view_v1``."""
+
+    def test_reset_matches_encode_view(self, env):
+        obs, _ = env.reset(seed=42)
+        np.testing.assert_array_equal(obs, encode_gym_combat(env.combat))
+
+    def test_step_matches_encode_view(self, env):
+        _, info = env.reset(seed=42)
+        action = int(np.where(info["action_mask"] == 1)[0][0])
+        obs, _, _, _, _ = env.step(action)
+        np.testing.assert_array_equal(obs, encode_gym_combat(env.combat))
+
+    def test_missing_damage_or_block_is_minus_one(self, env):
+        """A starter Strike has no block and a starter Defend has no damage.
+
+        ``encode_observation`` writes 0 in those channels.
+        """
+
+        obs, _ = env.reset(seed=42)
+        hand_start = 5 + 6
+        saw_missing = False
+        for index, card in enumerate(env.combat.hand[:10]):
+            base = hand_start + index * 5
+            if card.base_damage is None:
+                assert obs[base + 2] == pytest.approx(-1.0)
+                saw_missing = True
+            if card.base_block is None:
+                assert obs[base + 3] == pytest.approx(-1.0)
+                saw_missing = True
+            if card.cost < 0:
+                assert obs[base + 1] == pytest.approx(card.cost / 5.0)
+        assert saw_missing
+
+
 class TestMultiIntentEncoding:
     """Enemy blocks must encode every intent of a multi-intent move.
 
@@ -613,3 +648,92 @@ class TestSilentAscension10:
         assert len(piles) == 13
         assert sum(card.card_id == CardId.ASCENDERS_BANE for card in piles) == 1
         assert combat.enemies[0].max_hp >= 40
+
+
+def _combat_fingerprint(combat):
+    choice = combat.pending_choice
+    choice_key = None
+    if choice is not None:
+        choice_key = (
+            choice.prompt,
+            tuple(sorted(choice.selected_indices)),
+            tuple(option.card.instance_id for option in choice.options),
+        )
+    return (
+        bytes(encode_observation(combat)),
+        combat.is_over,
+        combat.turn_count,
+        combat.player.current_hp,
+        combat.player.block,
+        combat.energy,
+        tuple(card.instance_id for card in combat.hand),
+        tuple((enemy.current_hp, enemy.block) for enemy in combat.enemies),
+        tuple(None if potion is None else potion.potion_id for potion in combat.potions),
+        choice_key,
+    )
+
+
+def _open_combat(seed: int) -> STS2CombatEnv:
+    import sts2_env.potions.all  # noqa: F401
+    from sts2_env.potions.base import create_potion
+
+    env = STS2CombatEnv(encounter_pool=[setup_shrinker_beetle_weak])
+    env.reset(seed=seed)
+    env.combat.potions = [
+        create_potion("BlockPotion", slot=0),
+        create_potion("FirePotion", slot=1),
+        None,
+    ]
+    env.combat.enemies[0].current_hp = 80
+    env.combat.enemies[0].max_hp = 80
+    return env
+
+
+class TestCombatStepUsesTheDecision:
+    """Each legal gym integer changes the fight the way the old dispatch did."""
+
+    def test_legal_integers_match_legacy_dispatch(self):
+        from sts2_env.agents.adapters import decision_from_combat
+        from sts2_env.agents.adapters.integer import action_from_index
+
+        probe = _open_combat(7)
+        legal = [int(index) for index in np.where(probe.action_masks() == 1)[0]]
+        decision = decision_from_combat(probe.combat)
+        assert legal
+        assert all(action_from_index(index, decision) is not None for index in legal)
+
+        for index in legal:
+            via_agent = _open_combat(7)
+            via_legacy = _open_combat(7)
+            via_agent.step(index)
+            via_legacy._step_legacy(index)
+            assert _combat_fingerprint(via_agent.combat) == _combat_fingerprint(via_legacy.combat)
+
+    def test_confirm_and_select_match_legacy_dispatch(self):
+        from sts2_env.agents.actions import ConfirmSelection, SelectCards
+        from sts2_env.agents.adapters import decision_from_combat
+        from sts2_env.agents.adapters.integer import action_from_index
+
+        def _open_choice() -> STS2CombatEnv:
+            env = _open_combat(7)
+            combat = env.combat
+            combat.request_card_choice(
+                prompt="Discard a card",
+                cards=list(combat.hand[:2]),
+                source_pile="hand",
+                resolver=lambda _selected: None,
+                allow_skip=True,
+            )
+            return env
+
+        probe = _open_choice()
+        decision = decision_from_combat(probe.combat)
+        assert isinstance(action_from_index(0, decision), ConfirmSelection)
+        assert isinstance(action_from_index(1, decision), SelectCards)
+
+        for index in (0, 1):
+            via_agent = _open_choice()
+            via_legacy = _open_choice()
+            via_agent.step(index)
+            via_legacy._step_legacy(index)
+            assert _combat_fingerprint(via_agent.combat) == _combat_fingerprint(via_legacy.combat)

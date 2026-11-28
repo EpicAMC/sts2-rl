@@ -28,9 +28,7 @@ from sts2_env.core.combat import CombatState
 from sts2_env.core.enums import (
     CardId,
     MapPointType,
-    PotionTargetType,
     RoomType,
-    TargetType,
 )
 from sts2_env.core.rng import INT_MAX, Rng
 from sts2_env.map.map_point import MapCoord
@@ -184,6 +182,119 @@ _BOSS_RELIC_POOL = [
 # ---------------------------------------------------------------------------
 # RunManager
 # ---------------------------------------------------------------------------
+
+def _dicts_from_legal(combat: CombatState, decision, actor) -> list[dict]:
+    """Rebuild the CLI and web dicts from one decision's legal rows.
+
+    ``describe_action`` reads ``hand_index``, ``card_id``, ``cost``,
+    ``target_name``, ``prompt``, and ``source_pile``. ``take_action`` also
+    reads ``target_index``, ``slot_index``, ``player_id``, and ``selected``.
+    """
+
+    from sts2_env.agents.actions import ConfirmSelection, EndTurn, PlayCard, SelectCards, UsePotion
+
+    actions: list[dict] = []
+    choice = combat.pending_choice
+    owner = actor.creature if actor is not None else combat.primary_player
+    player_id = actor.player_state.player_id if actor is not None else None
+    for row in decision.legal_actions:
+        action = row.action
+        if isinstance(action, EndTurn):
+            actions.append({"action": "end_turn"})
+            continue
+        if isinstance(action, ConfirmSelection):
+            actions.append({
+                "action": "confirm_choice",
+                "prompt": row.prompt,
+                "selected_count": len(choice.selected_indices) if choice is not None else 0,
+            })
+            continue
+        if isinstance(action, SelectCards):
+            if choice is None or row.zone_index is None:
+                continue
+            index = row.zone_index
+            if index < 0 or index >= len(choice.options) or len(action.card_refs) != 1:
+                continue
+            option = choice.options[index]
+            actions.append({
+                "action": "choose",
+                "index": index,
+                "card_id": option.card.card_id.name,
+                "cost": option.card.cost,
+                "source_pile": option.source_pile,
+                "prompt": row.prompt,
+                "selected": index in choice.selected_indices,
+            })
+            continue
+        if isinstance(action, UsePotion):
+            if actor is None or row.zone_index is None:
+                continue
+            slot = row.zone_index
+            if slot < 0 or slot >= len(actor.potions) or actor.potions[slot] is None:
+                continue
+            potion_action: dict[str, Any] = {
+                "action": "use_potion",
+                "player_id": player_id,
+                "slot_index": slot,
+                "potion_id": actor.potions[slot].potion_id,
+            }
+            target = _dict_target(combat, owner, action.target_ref)
+            if target is not None:
+                potion_action["target_index"] = target[0]
+                potion_action["target_name"] = target[1]
+            actions.append(potion_action)
+            continue
+        if isinstance(action, PlayCard):
+            if actor is None or row.zone_index is None:
+                continue
+            hand_index = row.zone_index
+            if hand_index < 0 or hand_index >= len(actor.hand):
+                continue
+            card = actor.hand[hand_index]
+            card_action: dict[str, Any] = {
+                "action": "play_card",
+                "player_id": player_id,
+                "hand_index": hand_index,
+                "card_id": card.card_id.name,
+                "cost": card.cost,
+            }
+            target = _dict_target(combat, owner, action.target_ref)
+            if target is None:
+                card_action["target_index"] = None
+            else:
+                card_action["target_index"] = target[0]
+                card_action["target_name"] = target[1]
+            actions.append(card_action)
+    return actions
+
+
+def _dict_target(combat: CombatState, owner, target_ref: str | None) -> tuple[int, Any] | None:
+    """``(index, monster_id)`` for a targeted dict. Untargeted plays omit this."""
+
+    if target_ref is None:
+        return None
+    enemy_prefix = "sim:enemy:"
+    if target_ref.startswith(enemy_prefix):
+        try:
+            combat_id = int(target_ref[len(enemy_prefix):])
+        except ValueError:
+            return None
+        for index, creature in enumerate(combat.enemies):
+            if creature.combat_id == combat_id:
+                return index, creature.monster_id
+        return None
+    player_prefix = "sim:player:"
+    if target_ref.startswith(player_prefix):
+        try:
+            player_id = int(target_ref[len(player_prefix):])
+        except ValueError:
+            return None
+        for index, creature in enumerate(combat.get_player_allies_of(owner)):
+            state = combat.combat_player_state_for(creature)
+            if state is not None and state.player_state.player_id == player_id:
+                return index, creature.monster_id
+    return None
+
 
 class RunManager:
     """Central orchestrator for a full STS2 run.
@@ -874,104 +985,54 @@ class RunManager:
         return actions
 
     def _actions_combat(self) -> list[dict]:
-        actions: list[dict] = []
+        """Combat dicts for the CLI and the web UI.
+
+        Plays, potions, end turn, and card menus come from the legal rows.
+        ``select_player`` stays here: it is a run action, not a combat action.
+        """
+
         combat = self._combat
         if combat is None or combat.is_over:
-            return actions
+            return []
 
-        if combat.pending_choice is not None:
-            if combat.pending_choice.can_confirm():
-                actions.append({
-                    "action": "confirm_choice",
-                    "prompt": combat.pending_choice.prompt,
-                    "selected_count": len(combat.pending_choice.selected_indices),
-                })
-            for i, option in enumerate(combat.pending_choice.options):
-                actions.append({
-                    "action": "choose",
-                    "index": i,
-                    "card_id": option.card.card_id.name,
-                    "cost": option.card.cost,
-                    "source_pile": option.source_pile,
-                    "prompt": combat.pending_choice.prompt,
-                    "selected": i in combat.pending_choice.selected_indices,
-                })
-            return actions
-
-        actions.append({"action": "end_turn"})
+        from sts2_env.agents.adapters.simulator import decision_from_combat
 
         controllable_states = [
             state for state in combat.combat_player_states
             if state.creature.is_alive and getattr(state.creature, "is_player", False)
         ]
-        if not controllable_states:
+        selected_state = None
+        if combat.pending_choice is None and controllable_states:
+            selected_state = next(
+                (
+                    state for state in controllable_states
+                    if state.player_state.player_id == self._selected_combat_player_id
+                ),
+                controllable_states[0],
+            )
+            self._selected_combat_player_id = selected_state.player_state.player_id
+
+        decision = decision_from_combat(combat, player_id=self._selected_combat_player_id)
+        if selected_state is None and self._selected_combat_player_id is not None:
+            for state in combat.combat_player_states:
+                if state.player_state.player_id == self._selected_combat_player_id:
+                    selected_state = state
+                    break
+        actions = _dicts_from_legal(combat, decision, selected_state)
+        if selected_state is None or len(controllable_states) <= 1 or combat.pending_choice is not None:
             return actions
-        selected_state = next(
-            (
-                state for state in controllable_states
-                if state.player_state.player_id == self._selected_combat_player_id
-            ),
-            controllable_states[0],
-        )
-        self._selected_combat_player_id = selected_state.player_state.player_id
-
-        if len(controllable_states) > 1:
-            for idx, state in enumerate(controllable_states):
-                actions.append({
-                    "action": "select_player",
-                    "player_id": state.player_state.player_id,
-                    "player_index": idx,
-                    "character_id": state.player_state.character_id,
-                    "selected": state is selected_state,
-                })
-
-        for i, potion in enumerate(selected_state.potions):
-            if potion is None:
-                continue
-            potion_action: dict[str, Any] = {
-                "action": "use_potion",
-                "player_id": selected_state.player_state.player_id,
-                "slot_index": i,
-                "potion_id": potion.potion_id,
+        select_rows = [
+            {
+                "action": "select_player",
+                "player_id": state.player_state.player_id,
+                "player_index": idx,
+                "character_id": state.player_state.character_id,
+                "selected": state is selected_state,
             }
-            if potion.target_type == PotionTargetType.ANY_ENEMY:
-                for j, creature in enumerate(combat.enemies):
-                    if creature.is_alive and combat.can_use_potion(i, target_index=j, owner=selected_state.creature):
-                        targeted = dict(potion_action)
-                        targeted["target_index"] = j
-                        targeted["target_name"] = getattr(creature, "monster_id", f"Target_{j}")
-                        actions.append(targeted)
-            else:
-                if combat.can_use_potion(i, owner=selected_state.creature):
-                    actions.append(potion_action)
-
-        # Playable cards in hand
-        for i, card in enumerate(selected_state.hand):
-            if combat.can_play_card(card):
-                card_action: dict[str, Any] = {
-                    "action": "play_card",
-                    "player_id": selected_state.player_state.player_id,
-                    "hand_index": i,
-                    "card_id": card.card_id.name,
-                    "cost": card.cost,
-                }
-                target_type = card.target_type_for(selected_state.creature)
-                if target_type in {TargetType.ANY_ENEMY, TargetType.ANY_ALLY}:
-                    targets = (
-                        combat.enemies
-                        if target_type == TargetType.ANY_ENEMY
-                        else combat.get_player_allies_of(selected_state.creature)
-                    )
-                    for j, creature in enumerate(targets):
-                        if creature.is_alive:
-                            targeted = dict(card_action)
-                            targeted["target_index"] = j
-                            targeted["target_name"] = getattr(creature, "monster_id", f"Target_{j}")
-                            actions.append(targeted)
-                else:
-                    # Self-targeted / all-enemies / none
-                    card_action["target_index"] = None
-                    actions.append(card_action)
+            for idx, state in enumerate(controllable_states)
+        ]
+        insert_at = 1 if actions and actions[0].get("action") == "end_turn" else 0
+        actions[insert_at:insert_at] = select_rows
         return actions
 
     def _actions_card_reward(self) -> list[dict]:

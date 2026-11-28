@@ -52,9 +52,17 @@ def train(args):
 
     from sts2_env.gym_env.combat_env import STS2CombatEnv
 
+    from sts2_env.agents.adapters.vector import ENCODER_COMBAT_VIEW_V1
+    from sts2_env.agents.checkpoint import save_trained_zip, write_checkpoint_sidecar
+
+    # STS2CombatEnv trains on encode_view (stars at index 4, missing damage
+    # and block at -1). The checkpoint encoder is combat_view_v1. A raw zip
+    # with no sidecar still loads as legacy_bridge.
     print(f"Training MaskablePPO on STS2 combat")
     print(f"  character:       {args.character}")
     print(f"  ascension:       {args.ascension}")
+    print(f"  encoder:         {ENCODER_COMBAT_VIEW_V1}")
+    print(f"  action_layout:   combat_v1")
     print(f"  n_envs:          {args.n_envs}")
     print(f"  total_timesteps: {args.total_timesteps}")
     print(f"  learning_rate:   {args.lr}")
@@ -123,12 +131,21 @@ def train(args):
     )
     elapsed = time.perf_counter() - start
 
-    # Save final model
-    final_path = str(output_dir / "final_model")
-    model.save(final_path)
+    # Save final model and name the encoder. play_combat is a separate loop;
+    # this script keeps training through STS2CombatEnv.
+    final_zip = save_trained_zip(
+        model,
+        output_dir / "final_model",
+        encoder=ENCODER_COMBAT_VIEW_V1,
+    )
     print(f"\nTraining complete in {elapsed:.1f}s")
-    print(f"Final model saved to: {final_path}")
-    print(f"Best model saved to: {output_dir / 'best_model'}")
+    print(f"Final model saved to: {final_zip}")
+    best_zip = output_dir / "best_model" / "best_model.zip"
+    if best_zip.is_file():
+        write_checkpoint_sidecar(best_zip, encoder=ENCODER_COMBAT_VIEW_V1)
+        print(f"Best model saved to: {best_zip}")
+    else:
+        print(f"Best model saved to: {output_dir / 'best_model'}")
 
     # Quick evaluation
     print("\n--- Final Evaluation ---")

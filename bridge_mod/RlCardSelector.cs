@@ -41,25 +41,19 @@ public class RlCardSelector : ICardSelector
         if (cardList.Count <= minSelect)
             return cardList;
 
-        // Build the state message
+        // Build the state message. Card rewards stay on the reward payload.
         var cards = new List<Dictionary<string, object>>();
         for (int i = 0; i < cardList.Count; i++)
         {
-            CardModel card = cardList[i];
-            var cardData = new Dictionary<string, object>
-            {
-                ["index"] = i,
-                ["id"] = card.Id.Entry,
-                ["type"] = card.Type.ToString(),
-            };
-            if (card.IsUpgraded)
-                cardData["upgraded"] = true;
+            Dictionary<string, object> cardData = RlCombatHandler.SerializeCard(cardList[i]);
+            cardData["index"] = i;
             cards.Add(cardData);
         }
 
         var stateMsg = new Dictionary<string, object>
         {
             ["type"] = NonCombatBridgeProtocol.CardSelectState,
+            ["snapshot_version"] = RlCombatHandler.SnapshotVersion,
             ["cards"] = cards,
             ["min_select"] = minSelect,
             ["max_select"] = maxSelect,

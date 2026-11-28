@@ -5,6 +5,8 @@ Covers all Colorless cards: Uncommon (39), Rare (25).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sts2_env.cards.base import CardInstance, _get_next_id
 from sts2_env.cards.factory import (
     card_preview,
@@ -22,7 +24,9 @@ from sts2_env.core.enums import (
 )
 from sts2_env.core.damage import calculate_damage, apply_damage, calculate_block
 from sts2_env.core.creature import Creature, _power_type_for_amount, get_power_class
-from sts2_env.core.combat import CombatState
+
+if TYPE_CHECKING:
+    from sts2_env.core.combat import CombatState
 
 
 BELIEVE_IN_YOU_ENERGY_KEY = "energy"

@@ -295,6 +295,28 @@ def _normalize_enemies(enemies: list[dict[str, Any]] | None) -> list[dict[str, A
     return normalized
 
 
+def _normalize_choice_cards(cards: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Menu cards compared by id, type, and upgrade.
+
+    Snapshot version 2 also sends ``ref``, costs, damage, keywords, and
+    enchantments. The combat hand still compares damage through
+    ``_normalize_cards``. A card menu does not.
+    """
+
+    normalized: list[dict[str, Any]] = []
+    for card in cards or []:
+        if not isinstance(card, dict):
+            continue
+        item = {
+            "id": str(card.get("id", "UNKNOWN")),
+            "type": str(card.get("type", "UNKNOWN")),
+        }
+        if card.get("upgraded"):
+            item["upgraded"] = True
+        normalized.append(item)
+    return normalized
+
+
 def _normalize_options(options: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for idx, option in enumerate(options or []):
@@ -377,7 +399,7 @@ def normalize_bridge_state(state: dict[str, Any]) -> dict[str, Any]:
     if state_type == STATE_TYPE_CARD_SELECT:
         return {
             "type": STATE_TYPE_CARD_SELECT,
-            "cards": _normalize_cards(state.get("cards")),
+            "cards": _normalize_choice_cards(state.get("cards")),
             "min_select": int(state.get("min_select", 1)),
             "max_select": int(state.get("max_select", 1)),
         }
