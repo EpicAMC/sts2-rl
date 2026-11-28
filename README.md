@@ -262,17 +262,12 @@ sts2-rl-agent/
 |   +-- RlCardRewardScreenHandler.cs
 |
 |-- tests/                         # 14 test files, 408 test functions
-|-- docs/                          # Documentation
-|   |-- GAME_BRIDGE_REFERENCE.md   # Bridge architecture and protocol
-|   |-- AUTOSLAY_BRIDGE.md         # AutoSlay-based bridge design
-|   |-- GAME_SYSTEMS_REFERENCE.md  # Game mechanics reference
-|   |-- CARDS_REFERENCE.md         # All 577 cards
-|   |-- POWERS_REFERENCE.md        # All 260 powers
-|   |-- MONSTERS_REFERENCE.md      # All 121 monsters
-|   +-- RELICS_REFERENCE.md        # All 290 relics
-|
-|-- RESEARCH.md                    # Research notes and prior work
-+-- DECOMPILED_ARCHITECTURE.md     # Decompiled C# architecture analysis
++-- docs/                          # Documentation
+    |-- GAME_SYSTEMS_REFERENCE.md  # Game mechanics reference
+    |-- CARDS_REFERENCE.md         # All 577 cards
+    |-- POWERS_REFERENCE.md        # All 260 powers
+    |-- MONSTERS_REFERENCE.md      # All 121 monsters
+    +-- RELICS_REFERENCE.md        # All 290 relics
 ```
 
 ## Game Content Coverage
@@ -323,8 +318,6 @@ Following lessons from the STS1 RL community, this project uses a two-phase stra
 | Document | Description |
 |----------|-------------|
 | [README.md](README.md) | This file |
-| [RESEARCH.md](RESEARCH.md) | Research notes, prior work, algorithm selection |
-| [DECOMPILED_ARCHITECTURE.md](DECOMPILED_ARCHITECTURE.md) | Decompiled C# analysis for simulator |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide, dev setup, adding content |
 | [docs/SIMULATOR_ARCHITECTURE.md](docs/SIMULATOR_ARCHITECTURE.md) | Python simulator internal architecture |
 | [docs/TRAINING_GUIDE.md](docs/TRAINING_GUIDE.md) | Comprehensive RL training guide |
@@ -332,8 +325,6 @@ Following lessons from the STS1 RL community, this project uses a two-phase stra
 | [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Current known issues and limitations |
 | [docs/MOD_BUILD_GUIDE.md](docs/MOD_BUILD_GUIDE.md) | How to build and install the bridge mod |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common problems and solutions |
-| [docs/GAME_BRIDGE_REFERENCE.md](docs/GAME_BRIDGE_REFERENCE.md) | Bridge architecture and design notes |
-| [docs/AUTOSLAY_BRIDGE.md](docs/AUTOSLAY_BRIDGE.md) | AutoSlay-based bridge design |
 | [docs/GAME_SYSTEMS_REFERENCE.md](docs/GAME_SYSTEMS_REFERENCE.md) | Game mechanics reference |
 
 ## License
