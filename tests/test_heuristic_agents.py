@@ -14,6 +14,7 @@ from sts2_env.agents.actions import EndTurn, PlayCard, SelectCards, SkipSelectio
 from sts2_env.agents.adapters import apply, decision_from_combat
 from sts2_env.agents.decision import CombatDecision, LegalAction
 from sts2_env.agents.play import play_combat
+from sts2_env.agents.policies.heuristic import HeuristicCombatAgent
 from sts2_env.agents.view import CardView, ChoiceView, CombatView, CreatureView, IntentView, PotionView
 from sts2_env.cards import base as card_base
 from sts2_env.cards.factory import create_card
@@ -21,7 +22,7 @@ from sts2_env.core.combat import CombatState
 from sts2_env.core.creature import Creature
 from sts2_env.core.enums import CardId, CombatSide, PowerId
 from sts2_env.core.rng import Rng
-from sts2_env.monsters.intents import attack_intent, defend_intent
+from sts2_env.monsters.intents import attack_intent, defend_intent, strong_debuff_intent
 from sts2_env.monsters.state_machine import MonsterAI, MoveState
 
 
@@ -31,6 +32,12 @@ class _ExplodingRng(random.Random):
 
     def choice(self, seq):
         raise AssertionError("randomness_coefficient 0 must not draw")
+
+
+def _add_foe(combat: CombatState, *, hp: int, intent, monster_id: str = "CULTIST") -> None:
+    move = MoveState("HIT", lambda _combat: None, [intent], follow_up_id="HIT")
+    enemy = Creature(max_hp=hp, current_hp=hp, side=CombatSide.ENEMY, monster_id=monster_id)
+    combat.add_enemy(enemy, MonsterAI({move.state_id: move}, move.state_id, Rng(1)))
 
 
 def _combat(hand: list, enemy_hp: int, intent) -> CombatState:
@@ -67,6 +74,7 @@ def _view(
     enemy_powers: tuple[tuple[str, int], ...] = (),
     player_powers: tuple[tuple[str, int], ...] = (),
     player_block: int = 0,
+    enemy_hp: int = 40,
     hand: tuple[CardView, ...] = (),
     potions: tuple[PotionView, ...] = (),
     legal: tuple[LegalAction, ...] = (),
@@ -83,8 +91,8 @@ def _view(
     enemy = CreatureView(
         ref="sim:enemy:1",
         type_id="JAW_WORM",
-        hp=40,
-        max_hp=40,
+        hp=enemy_hp,
+        max_hp=enemy_hp,
         block=0,
         is_alive=True,
         powers=enemy_powers,
@@ -132,6 +140,19 @@ def test_overblock_plays_defend_when_more_than_half_the_block_is_used() -> None:
     assert _played_ref(action) == f"sim:card:{defend.instance_id}"
 
 
+def test_a_debuff_with_no_damage_plays_a_strike() -> None:
+    defends = [create_card(CardId.DEFEND_IRONCLAD) for _ in range(2)]
+    strikes = [create_card(CardId.STRIKE_IRONCLAD) for _ in range(3)]
+    combat = _combat([*defends, *strikes], enemy_hp=40, intent=strong_debuff_intent())
+    decision = _decision(combat)
+    strike_refs = {f"sim:card:{card.instance_id}" for card in strikes}
+    assert unblocked_incoming(decision.state) == 0
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.card_ref in strike_refs
+
+
 def test_underblock_plays_the_wasteful_defend_before_the_strike() -> None:
     defend = create_card(CardId.DEFEND_IRONCLAD)
     strike = create_card(CardId.STRIKE_IRONCLAD)
@@ -141,22 +162,93 @@ def test_underblock_plays_the_wasteful_defend_before_the_strike() -> None:
 
 
 def test_simulator_strength_is_part_of_incoming_damage() -> None:
-    defend = create_card(CardId.DEFEND_IRONCLAD)
-    bare = _combat([defend], enemy_hp=40, intent=attack_intent(1))
-    armed = _combat([defend], enemy_hp=40, intent=attack_intent(1))
+    bare_defend = create_card(CardId.DEFEND_IRONCLAD)
+    bare_strike = create_card(CardId.STRIKE_IRONCLAD)
+    armed_defend = create_card(CardId.DEFEND_IRONCLAD)
+    armed_strike = create_card(CardId.STRIKE_IRONCLAD)
+    bare = _combat([bare_defend, bare_strike], enemy_hp=40, intent=attack_intent(1))
+    armed = _combat([armed_defend, armed_strike], enemy_hp=40, intent=attack_intent(1))
     armed.enemies[0].apply_power(PowerId.STRENGTH, 2)
 
     assert unblocked_incoming(_decision(bare).state) == 1
-    assert isinstance(MinimumOverblockAgent().act(_decision(bare)), EndTurn)
+    assert _played_ref(MinimumOverblockAgent().act(_decision(bare))) == f"sim:card:{bare_strike.instance_id}"
     assert unblocked_incoming(_decision(armed).state) == 3
-    assert isinstance(MinimumOverblockAgent().act(_decision(armed)), PlayCard)
+    assert _played_ref(MinimumOverblockAgent().act(_decision(armed))) == f"sim:card:{armed_defend.instance_id}"
 
 
 def test_bridge_intent_damage_is_already_modified() -> None:
-    decision = _defend_decision(source="bridge", damage=2, enemy_powers=(("STRENGTH", 5),))
+    defend = _defend_card()
+    strike = CardView(
+        ref="sim:card:strike",
+        type_id="STRIKE_IRONCLAD",
+        cost=1,
+        card_type="ATTACK",
+        target="ANY_ENEMY",
+        base_damage=6,
+    )
+    decision = _view(
+        source="bridge",
+        damage=2,
+        enemy_powers=(("STRENGTH", 5),),
+        hand=(defend, strike),
+        legal=(
+            LegalAction(PlayCard(card_ref=defend.ref), "", energy_cost=1),
+            LegalAction(PlayCard(card_ref=strike.ref, target_ref="sim:enemy:1"), "", energy_cost=1),
+            LegalAction(EndTurn(), ""),
+        ),
+    )
     assert unblocked_incoming(decision.state) == 2
-    assert isinstance(MinimumOverblockAgent().act(decision), EndTurn)
-    assert isinstance(MinimumUnderblockAgent().act(decision), PlayCard)
+    assert _played_ref(MinimumOverblockAgent().act(decision)) == strike.ref
+    assert _played_ref(MinimumUnderblockAgent().act(decision)) == defend.ref
+
+
+def test_overblock_plays_a_wasteful_defend_when_no_attack_is_legal() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    combat = _combat([defend], enemy_hp=40, intent=attack_intent(2))
+    action = MinimumOverblockAgent().act(_decision(combat))
+    assert _played_ref(action) == f"sim:card:{defend.instance_id}"
+
+
+def test_overblock_stops_once_the_incoming_hit_is_covered() -> None:
+    first = create_card(CardId.DEFEND_IRONCLAD)
+    second = create_card(CardId.DEFEND_IRONCLAD)
+    combat = _combat([first, second], enemy_hp=40, intent=attack_intent(2))
+    agent = MinimumOverblockAgent()
+    action = agent.act(_decision(combat))
+    assert isinstance(action, PlayCard)
+    assert apply(combat, action)
+    assert isinstance(agent.act(_decision(combat)), EndTurn)
+    assert combat.hand
+
+
+def test_overblock_blocks_the_rest_after_the_last_attack() -> None:
+    first_defend = create_card(CardId.DEFEND_IRONCLAD)
+    second_defend = create_card(CardId.DEFEND_IRONCLAD)
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat(
+        [first_defend, second_defend, strike],
+        enemy_hp=40,
+        intent=attack_intent(7),
+    )
+    agent = MinimumOverblockAgent()
+    played: list[str | None] = []
+    for _ in range(4):
+        action = agent.act(_decision(combat))
+        if isinstance(action, EndTurn):
+            break
+        played.append(_played_ref(action))
+        assert apply(combat, action)
+    else:
+        raise AssertionError("turn did not end")
+    defend_refs = {
+        f"sim:card:{first_defend.instance_id}",
+        f"sim:card:{second_defend.instance_id}",
+    }
+    strike_ref = f"sim:card:{strike.instance_id}"
+    assert len(played) == 3
+    assert played[0] in defend_refs
+    assert played[1] == strike_ref
+    assert played[2] == (defend_refs - {played[0]}).pop()
 
 
 def test_bridge_and_simulator_agree_when_the_reported_hit_is_the_base_hit() -> None:
@@ -312,6 +404,248 @@ def test_a_card_menu_selects_the_first_minimum_and_can_skip() -> None:
         ),
     )
     assert isinstance(MinimumUnderblockAgent().act(skippable), SkipSelection)
+
+
+def test_ending_the_fight_beats_block() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([defend, strike], enemy_hp=6, intent=attack_intent(12))
+    decision = _decision(combat)
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.card_ref == f"sim:card:{strike.instance_id}"
+
+
+def test_a_two_card_lethal_beats_block() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    first = create_card(CardId.STRIKE_IRONCLAD)
+    second = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([defend, first, second], enemy_hp=12, intent=attack_intent(20))
+    decision = _decision(combat)
+    strike_refs = {f"sim:card:{first.instance_id}", f"sim:card:{second.instance_id}"}
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.card_ref in strike_refs
+
+
+def test_block_remains_when_the_turn_cannot_end_the_fight() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    first = create_card(CardId.STRIKE_IRONCLAD)
+    second = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([defend, first, second], enemy_hp=13, intent=attack_intent(8))
+    decision = _decision(combat)
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{defend.instance_id}"
+
+
+def test_killing_one_attacker_counts_as_block_while_the_fight_continues() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([defend, strike], enemy_hp=6, intent=attack_intent(11))
+    _add_foe(combat, hp=40, intent=attack_intent(1))
+    decision = _decision(combat)
+    kill = next(
+        score
+        for score in evaluate_decision(decision)
+        if isinstance(score.action, PlayCard) and score.action.target_ref == "sim:enemy:0"
+    )
+    assert kill.effective_block == 11
+    assert kill.total_defensive_value == 11
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.card_ref == f"sim:card:{strike.instance_id}"
+        assert action.target_ref == "sim:enemy:0"
+
+
+def test_attacks_aim_at_the_lowest_hp_enemy() -> None:
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([strike], enemy_hp=30, intent=defend_intent())
+    combat.enemies[0].apply_power(PowerId.VULNERABLE, 1)
+    _add_foe(combat, hp=8, intent=defend_intent())
+    decision = _decision(combat)
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.target_ref == "sim:enemy:1"
+
+
+def test_a_multi_enemy_lethal_starts_on_the_lowest_hp_enemy() -> None:
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    strikes = [create_card(CardId.STRIKE_IRONCLAD) for _ in range(3)]
+    combat = _combat([defend, *strikes], enemy_hp=12, intent=attack_intent(15))
+    _add_foe(combat, hp=6, intent=attack_intent(15))
+    decision = _decision(combat)
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        action = agent.act(decision)
+        assert isinstance(action, PlayCard)
+        assert action.target_ref == "sim:enemy:1"
+        assert action.card_ref != f"sim:card:{defend.instance_id}"
+
+
+def test_a_lethal_fire_potion_beats_defend() -> None:
+    card = _defend_card()
+    potion = PotionView(ref="sim:potion:0:FirePotion", slot=0, potion_id="FirePotion", target="ANY_ENEMY")
+    decision = _view(
+        damage=12,
+        enemy_hp=20,
+        hand=(card,),
+        potions=(potion,),
+        legal=(
+            LegalAction(PlayCard(card_ref=card.ref), "", energy_cost=1),
+            LegalAction(UsePotion(potion_ref=potion.ref, target_ref="sim:enemy:1"), ""),
+            LegalAction(EndTurn(), ""),
+        ),
+    )
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert isinstance(agent.act(decision), UsePotion)
+
+
+def _score_for(decision: CombatDecision, instance_id: int):
+    ref = f"sim:card:{instance_id}"
+    return next(
+        score
+        for score in evaluate_decision(decision)
+        if isinstance(score.action, PlayCard) and score.action.card_ref == ref
+    )
+
+
+def test_footwork_is_half_the_extra_block_on_the_deck() -> None:
+    footwork = create_card(CardId.FOOTWORK)
+    first = create_card(CardId.DEFEND_IRONCLAD)
+    second = create_card(CardId.DEFEND_IRONCLAD)
+    combat = _combat([footwork], enemy_hp=40, intent=defend_intent())
+    combat.draw_pile = [first, second]
+    decision = _decision(combat)
+    score = _score_for(decision, footwork.instance_id)
+    assert score.effective_block == 2
+    assert score.total_defensive_value == 2
+    assert score.expected_damage == 0
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{footwork.instance_id}"
+
+
+def test_footwork_does_not_replace_a_defend_that_blocks_more() -> None:
+    footwork = create_card(CardId.FOOTWORK)
+    defend = create_card(CardId.DEFEND_IRONCLAD)
+    combat = _combat([footwork, defend], enemy_hp=40, intent=attack_intent(10))
+    decision = _decision(combat)
+    assert _score_for(decision, footwork.instance_id).effective_block == 1
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{defend.instance_id}"
+
+
+def test_inflame_is_half_the_extra_strength_on_attacks() -> None:
+    inflame = create_card(CardId.INFLAME)
+    first = create_card(CardId.STRIKE_IRONCLAD)
+    second = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([inflame, first], enemy_hp=40, intent=defend_intent())
+    combat.discard_pile = [second]
+    decision = _decision(combat)
+    assert _score_for(decision, inflame.instance_id).expected_damage == 2
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{first.instance_id}"
+
+
+def test_accuracy_is_half_the_extra_shiv_damage() -> None:
+    accuracy = create_card(CardId.ACCURACY_CARD)
+    blades = create_card(CardId.BLADE_DANCE)
+    combat = _combat([accuracy], enemy_hp=40, intent=defend_intent())
+    combat.draw_pile = [blades]
+    score = _score_for(_decision(combat), accuracy.instance_id)
+    assert score.expected_damage == 6
+
+
+def test_envenom_is_half_a_poison_on_each_attack() -> None:
+    envenom = create_card(CardId.ENVENOM_CARD)
+    first = create_card(CardId.STRIKE_IRONCLAD)
+    second = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([envenom], enemy_hp=40, intent=defend_intent())
+    combat.discard_pile = [first, second]
+    score = _score_for(_decision(combat), envenom.instance_id)
+    assert score.expected_damage == 1
+
+
+def test_feel_no_pain_is_half_the_block_from_exhausting_cards() -> None:
+    power = create_card(CardId.FEEL_NO_PAIN_CARD)
+    shiv = create_card(CardId.SHIV)
+    combat = _combat([power], enemy_hp=40, intent=defend_intent())
+    combat.draw_pile = [shiv]
+    score = _score_for(_decision(combat), power.instance_id)
+    assert score.effective_block == 1.5
+
+
+def test_fumes_before_any_damage_uses_the_deck_as_one_round() -> None:
+    fumes = create_card(CardId.NOXIOUS_FUMES_CARD)
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([fumes, strike], enemy_hp=30, intent=defend_intent())
+    decision = _decision(combat)
+    assert _score_for(decision, fumes.instance_id).expected_damage == 10
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{fumes.instance_id}"
+
+
+def test_fumes_scales_with_hp_removed_per_round() -> None:
+    fumes = create_card(CardId.NOXIOUS_FUMES_CARD)
+    strike = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([fumes, strike], enemy_hp=40, intent=defend_intent())
+    combat.enemies[0].current_hp = 20
+    combat.round_number = 2
+    decision = _decision(combat)
+    assert _score_for(decision, fumes.instance_id).expected_damage == 4
+    for agent in (MinimumOverblockAgent(), MinimumUnderblockAgent()):
+        assert _played_ref(agent.act(decision)) == f"sim:card:{strike.instance_id}"
+
+
+def test_fumes_counts_one_turn_when_nothing_deals_damage() -> None:
+    fumes = create_card(CardId.NOXIOUS_FUMES_CARD)
+    combat = _combat([fumes], enemy_hp=40, intent=defend_intent())
+    assert _score_for(_decision(combat), fumes.instance_id).expected_damage == 2
+
+
+def test_demon_form_is_strength_times_the_remaining_turns() -> None:
+    card = create_card(CardId.DEMON_FORM_CARD)
+    first = create_card(CardId.STRIKE_IRONCLAD)
+    second = create_card(CardId.STRIKE_IRONCLAD)
+    combat = _combat([card], enemy_hp=40, intent=defend_intent())
+    combat.discard_pile = [first, second]
+    combat.enemies[0].current_hp = 30
+    combat.round_number = 2
+    assert _score_for(_decision(combat), card.instance_id).expected_damage == 18
+
+
+def test_infinite_blades_is_a_shiv_each_remaining_turn() -> None:
+    card = create_card(CardId.INFINITE_BLADES_CARD)
+    combat = _combat([card], enemy_hp=40, intent=defend_intent())
+    combat.enemies[0].current_hp = 30
+    combat.round_number = 2
+    assert _score_for(_decision(combat), card.instance_id).expected_damage == 24
+
+
+@pytest.mark.parametrize("agent_type", [MinimumOverblockAgent, MinimumUnderblockAgent, HeuristicCombatAgent])
+@pytest.mark.parametrize(("min_count", "max_count"), [(2, 2), (1, 2)])
+def test_a_one_toggle_menu_finishes_instead_of_toggling_one_card(agent_type, min_count, max_count) -> None:
+    cards = [create_card(CardId.ASCENDERS_BANE)] + [create_card(CardId.STRIKE_IRONCLAD) for _ in range(3)]
+    combat = _combat(list(cards), enemy_hp=30, intent=attack_intent(6))
+    resolved: list[list] = []
+    combat.request_multi_card_choice(
+        prompt="Choose hand cards to discard",
+        cards=cards,
+        source_pile="hand",
+        resolver=lambda selected: resolved.append(list(selected)),
+        min_count=min_count,
+        max_count=max_count,
+    )
+    agent = agent_type()
+    for _ in range(10):
+        if combat.pending_choice is None:
+            break
+        assert apply(combat, agent.act(_decision(combat)))
+    assert combat.pending_choice is None
+    assert len(resolved) == 1
+    assert min_count <= len(resolved[0]) <= max_count
 
 
 def test_play_combat_accepts_either_agent_for_a_lethal_strike() -> None:

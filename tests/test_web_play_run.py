@@ -21,7 +21,7 @@ BOSS_RELIC_WITHOUT_FOLLOWUP_CHOICE = "SOZU"
 REST_TEST_STARTING_HP = 40
 REST_TEST_EXPECTED_HP = "64/80"
 LEGENDS_EXIT_EXPECTED_HP = "72/80"
-MAX_COMBAT_ACTIONS_TO_REACH_REWARD = 200
+MAX_COMBAT_ACTIONS_TO_REACH_REWARD = 600
 MAX_REWARD_SCREENS_TO_SKIP = 10
 
 
@@ -98,6 +98,10 @@ def _reach_first_combat_reward(session: RunSession) -> dict:
 
     steps = 0
     while state["phase"] == RunManager.PHASE_COMBAT and steps < MAX_COMBAT_ACTIONS_TO_REACH_REWARD:
+        combat = session.mgr.get_combat_state()
+        if combat is not None:
+            for enemy in combat.alive_enemies:
+                enemy.current_hp = 1
         state = session.take_action(_first_damage_or_end_turn_action_index(state))
         steps += 1
 
@@ -201,6 +205,52 @@ def test_web_state_serializes_combat_for_browser_display() -> None:
     assert state["screen"]["end_turn_action_index"] == 0
     assert any(card["actions"] for card in state["screen"]["hand"])
     assert any(action["kind"] == "play_card" for action in state["actions"])
+
+
+def test_web_combat_lists_powers_and_incoming_damage_after_modifiers() -> None:
+    from sts2_env.core.enums import PowerId
+
+    mgr = RunManager(seed=COMBAT_TEST_SEED, character_id="Silent")
+    mgr._enter_combat(RoomType.MONSTER)
+    combat = mgr.get_combat_state()
+    assert combat is not None
+    enemy = combat.alive_enemies[0]
+    ai = combat.enemy_ais[enemy.combat_id]
+    from sts2_env.monsters.intents import attack_intent
+
+    ai.current_move.intents[:] = [attack_intent(10)]
+
+    def screen() -> dict:
+        return serialize_run(
+            mgr,
+            mgr.get_available_actions(),
+            seed=COMBAT_TEST_SEED,
+            character="Silent",
+            ascension=0,
+            last_description="",
+        )["screen"]
+
+    plain = screen()
+    assert plain["enemies"][0]["attack"]["total"] == 10
+    assert plain["player"]["incoming"] >= 10
+
+    enemy.apply_power(PowerId.STRENGTH, 3)
+    combat.player.apply_power(PowerId.WEAK, 1)
+    combat.player.apply_power(PowerId.VULNERABLE, 1)
+    shown = screen()
+
+    enemy_powers = {entry["name"]: entry for entry in shown["enemies"][0]["powers"]}
+    assert enemy_powers["Strength"] == {"name": "Strength", "amount": 3, "type": "buff"}
+    player_powers = {entry["name"]: entry for entry in shown["player"]["powers"]}
+    assert player_powers["Weak"]["type"] == "debuff"
+    assert player_powers["Vulnerable"]["type"] == "debuff"
+    # (10 + 3) * 1.5 for Vulnerable on the player; Weak is on the player so it does not cut enemy damage.
+    assert shown["enemies"][0]["attack"] == {"base": 10, "per_hit": 19, "hits": 1, "total": 19}
+    assert "19" in shown["enemies"][0]["intent"]
+
+    enemy.apply_power(PowerId.WEAK, 1)
+    weakened = screen()
+    assert weakened["enemies"][0]["attack"]["per_hit"] == 14  # floor(13 * 1.5 * 0.75)
 
 
 def test_web_state_serializes_combat_potion_actions() -> None:

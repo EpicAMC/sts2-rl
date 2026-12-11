@@ -19,7 +19,9 @@ The run follows this lifecycle:
 
 from __future__ import annotations
 
+import copy
 import math
+import uuid
 from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
@@ -296,6 +298,37 @@ def _dict_target(combat: CombatState, owner, target_ref: str | None) -> tuple[in
     return None
 
 
+def _capture_rng_set(rng_set: Any) -> dict[str, Any]:
+    streams: dict[str, tuple[int, int]] = {}
+    for name, value in vars(rng_set).items():
+        if isinstance(value, Rng):
+            streams[name] = (value.seed, value.counter)
+    maps = {
+        act: (rng.seed, rng.counter)
+        for act, rng in getattr(rng_set, "map_rngs", {}).items()
+    }
+    return {"streams": streams, "maps": maps}
+
+
+def _restore_rng_set(rng_set: Any, snapshot: dict[str, Any]) -> None:
+    restored: dict[str, Rng] = {}
+    for name, (seed, counter) in snapshot["streams"].items():
+        if name == "combat_potion":
+            continue
+        rng = Rng(seed, counter=counter)
+        restored[name] = rng
+        setattr(rng_set, name, rng)
+    if "combat_potion_generation" in restored:
+        rng_set.combat_potion = restored["combat_potion_generation"]
+    elif "combat_potion" in snapshot["streams"]:
+        seed, counter = snapshot["streams"]["combat_potion"]
+        rng_set.combat_potion = Rng(seed, counter=counter)
+    rng_set.map_rngs = {
+        act: Rng(seed, counter=counter)
+        for act, (seed, counter) in snapshot["maps"].items()
+    }
+
+
 class RunManager:
     """Central orchestrator for a full STS2 run.
 
@@ -355,6 +388,7 @@ class RunManager:
         # Phase tracking
         self._phase: str = self.PHASE_MAP_CHOICE
         self._combat: CombatState | None = None
+        self._combat_encounter_name = ""
         self._current_room: Room | None = None
         self._current_room_type: RoomType | None = None
 
@@ -380,6 +414,10 @@ class RunManager:
         self._event_started: bool = False
         self._boss_relics: list[str] = []
         self._resume_after_run_choice = None
+        self.draw_orders_per_fight = 1
+        self._draw_order_index = 0
+        self._draw_fight_id = ""
+        self._draw_replay: dict[str, Any] | None = None
 
         # Kick off the run
         if start_with_neow:
@@ -590,6 +628,7 @@ class RunManager:
         """Transition to MAP_CHOICE."""
         self._phase = self.PHASE_MAP_CHOICE
         self._combat = None
+        self._combat_encounter_name = ""
         self._current_room = None
         self._current_rewards = None
         self._pending_rewards = []
@@ -614,23 +653,87 @@ class RunManager:
         if not self._available_coords:
             self._transition_next_act()
 
-    def _enter_combat(self, room_type: RoomType) -> None:
-        """Set up a combat encounter for the given room type."""
-        self._phase = self.PHASE_COMBAT
-        self._current_room_type = room_type
-        self._current_room = create_room(room_type)
-        reset_instance_counter()
-
+    def _capture_run_snapshot(self) -> dict[str, Any]:
         player = self._run_state.player
-        combat_seed = self._rng.next_int(0, INT_MAX)
+        relics = list(player.get_relic_objects())
+        return {
+            "hp": player.current_hp,
+            "max_hp": player.max_hp,
+            "gold": player.gold,
+            "deck": list(player.deck),
+            "cards": [copy.deepcopy(card.__dict__) for card in player.deck],
+            "relic_ids": list(player.relics),
+            "relics": relics,
+            "relic_states": [copy.deepcopy(relic.__dict__) for relic in relics],
+            "potions": [
+                None if potion is None else potion.potion_id
+                for potion in player.potions
+            ],
+            "rng": _capture_rng_set(self._run_state.rng),
+        }
+
+    def _restore_run_snapshot(self, snapshot: dict[str, Any]) -> None:
+        player = self._run_state.player
+        player.current_hp = snapshot["hp"]
+        player.max_hp = snapshot["max_hp"]
+        player.gold = snapshot["gold"]
+        for card, state in zip(snapshot["deck"], snapshot["cards"], strict=True):
+            card.__dict__.clear()
+            card.__dict__.update(copy.deepcopy(state))
+        player.deck = list(snapshot["deck"])
+        player.relics = list(snapshot["relic_ids"])
+        player.relic_objects = list(snapshot["relics"])
+        for relic, state in zip(snapshot["relics"], snapshot["relic_states"], strict=True):
+            relic.__dict__.clear()
+            relic.__dict__.update(copy.deepcopy(state))
+        player.potions = []
+        for index, potion_id in enumerate(snapshot["potions"]):
+            if potion_id is None:
+                player.potions.append(None)
+            else:
+                player.potions.append(create_potion(potion_id, slot=index))
+        _restore_rng_set(self._run_state.rng, snapshot["rng"])
+
+    def _begin_draw_orders(
+        self,
+        combat_seed: int,
+        encounter_seed: int | None,
+        setup_fn: Any,
+    ) -> None:
+        self._draw_order_index = 0
+        repeat = self.draw_orders_per_fight > 1
+        self._draw_fight_id = str(uuid.uuid4()) if repeat else ""
+        mixer = Rng(combat_seed)
+        self._draw_replay = {
+            "combat_seed": combat_seed,
+            "encounter_seed": encounter_seed,
+            "setup_fn": setup_fn,
+            "draw_seeds": tuple(
+                mixer.next_int(0, INT_MAX)
+                for _ in range(self.draw_orders_per_fight if repeat else 0)
+            ),
+            "snapshot": self._capture_run_snapshot() if repeat else None,
+        }
+
+    def _apply_draw_shuffle(self) -> None:
+        replay = self._draw_replay
+        assert replay is not None
+        self._run_state.rng.shuffle = Rng(replay["draw_seeds"][self._draw_order_index])
+
+    def _start_draw_order(self) -> None:
+        replay = self._draw_replay
+        assert replay is not None
+        if replay["snapshot"] is not None:
+            self._restore_run_snapshot(replay["snapshot"])
+        player = self._run_state.player
         self._combat = CombatState(
             player_hp=player.current_hp,
             player_max_hp=player.max_hp,
             deck=list(player.deck),
-            rng_seed=combat_seed,
+            rng_seed=replay["combat_seed"],
             relics=list(self._run_state.relics),
             gold=player.gold,
-            character_id=self._run_state.player.character_id,
+            character_id=player.character_id,
             potions=list(player.potions),
             max_potion_slots=player.max_potion_slots,
             player_state=player,
@@ -638,6 +741,45 @@ class RunManager:
             ascension_level=self._run_state.ascension_level,
         )
         self._selected_combat_player_id = player.player_id
+        setup_fn = replay["setup_fn"]
+        if setup_fn is not None:
+            setup_fn(self._combat, Rng(replay["encounter_seed"]))
+        room_type = self._current_room_type or RoomType.MONSTER
+        self._fire_modifiers_after_room_entered(RoomVisitContext(room_type), combat=self._combat)
+        if replay["snapshot"] is not None:
+            self._apply_draw_shuffle()
+        assert self._combat is not None
+        self._combat.start_combat()
+
+    def _advance_draw_order(self) -> dict[str, Any] | None:
+        replay = self._draw_replay
+        if replay is None or replay["snapshot"] is None:
+            return None
+        if self._draw_order_index + 1 >= self.draw_orders_per_fight:
+            return None
+        finished = self._draw_order_index + 1
+        won = bool(self._combat is not None and self._combat.player_won)
+        self._draw_order_index += 1
+        self._start_draw_order()
+        outcome = "Victory" if won else "Defeat"
+        return {
+            "phase": self.PHASE_COMBAT,
+            "description": (
+                f"{outcome} on draw {finished} of {self.draw_orders_per_fight}. "
+                f"Draw {self._draw_order_index + 1} of {self.draw_orders_per_fight} "
+                "uses a new draw order."
+            ),
+            "success": True,
+            "player_won": won,
+        }
+
+    def _enter_combat(self, room_type: RoomType) -> None:
+        """Set up a combat encounter for the given room type."""
+        self._phase = self.PHASE_COMBAT
+        self._current_room_type = room_type
+        self._current_room = create_room(room_type)
+        reset_instance_counter()
+        combat_seed = self._rng.next_int(0, INT_MAX)
 
         # Select encounter from the act's pre-generated room set
         # (C# RoomSet: NextNormalEncounter / NextEliteEncounter /
@@ -651,13 +793,33 @@ class RunManager:
         else:
             setup_fn = room_set.next_normal_encounter
         room_set.mark_visited(room_type)
+        self._combat_encounter_name = getattr(setup_fn, "__name__", "") if setup_fn is not None else ""
+        encounter_seed = self._rng.next_int(0, INT_MAX) if setup_fn is not None else None
+        self._begin_draw_orders(combat_seed, encounter_seed, setup_fn)
+        self._start_draw_order()
 
-        if setup_fn is not None:
-            encounter_rng = Rng(self._rng.next_int(0, INT_MAX))
-            setup_fn(self._combat, encounter_rng)
+    def start_preset_combat(
+        self,
+        setup_fn: Any,
+        *,
+        combat_seed: int,
+        encounter_seed: int,
+        room_type: RoomType = RoomType.MONSTER,
+    ) -> None:
+        """Enter combat with a caller-chosen encounter.
 
-        self._fire_modifiers_after_room_entered(RoomVisitContext(room_type), combat=self._combat)
-        self._combat.start_combat()
+        Unlike ``_enter_combat`` this does not pull from the act's room set,
+        advance the map, or draw from the run RNG. ``draw_orders_per_fight``
+        still applies, so a value above 1 replays the same fight on new
+        shuffles. The caller owns the deck, HP, and relics.
+        """
+        self._phase = self.PHASE_COMBAT
+        self._current_room_type = room_type
+        self._current_room = create_room(room_type)
+        reset_instance_counter()
+        self._combat_encounter_name = getattr(setup_fn, "__name__", "") or ""
+        self._begin_draw_orders(combat_seed, encounter_seed, setup_fn)
+        self._start_draw_order()
 
     def _enter_event_combat(
         self,
@@ -668,6 +830,7 @@ class RunManager:
     ) -> None:
         self._phase = self.PHASE_COMBAT
         self._current_room_type = RoomType.MONSTER
+        self._combat_encounter_name = encounter_id
         self._current_room = CombatRoom(
             room_type=RoomType.MONSTER,
             encounter_id=encounter_id,
@@ -679,35 +842,17 @@ class RunManager:
                 self._current_room.add_extra_reward(self._run_state.player.player_id, reward)
         reset_instance_counter()
 
-        player = self._run_state.player
-        combat_seed = self._rng.next_int(0, INT_MAX)
-        self._combat = CombatState(
-            player_hp=player.current_hp,
-            player_max_hp=player.max_hp,
-            deck=list(player.deck),
-            rng_seed=combat_seed,
-            relics=list(self._run_state.relics),
-            gold=player.gold,
-            character_id=self._run_state.player.character_id,
-            potions=list(player.potions),
-            max_potion_slots=player.max_potion_slots,
-            player_state=player,
-            room=self._current_room,
-            ascension_level=self._run_state.ascension_level,
-        )
-        self._selected_combat_player_id = player.player_id
         setup_fn = get_event_encounter_setup(encounter_id)
-        if setup_fn is not None:
-            encounter_rng = Rng(self._rng.next_int(0, INT_MAX))
-            setup_fn(self._combat, encounter_rng)
-        # NOTE: event combats do NOT consume a slot of the act's encounter
+        # Event combats do not consume a slot of the act's encounter
         # sequences. C# enters them via EnterRoomWithoutExitingCurrentRoom
         # (room stack count becomes 2), and MarkRoomVisited only fires when
         # CurrentRoomCount == 1 (RunManager.cs L1127); the event's own
         # EncounterModel is used instead of PullNextEncounter (EventModel.cs
         # L625 builds the CombatRoom from the event's encounter).
-        self._fire_modifiers_after_room_entered(RoomVisitContext(self._current_room.room_type), combat=self._combat)
-        self._combat.start_combat()
+        combat_seed = self._rng.next_int(0, INT_MAX)
+        encounter_seed = self._rng.next_int(0, INT_MAX) if setup_fn is not None else None
+        self._begin_draw_orders(combat_seed, encounter_seed, setup_fn)
+        self._start_draw_order()
 
     def _prime_next_card_reward(self) -> None:
         reward = self._current_reward
@@ -1404,6 +1549,10 @@ class RunManager:
 
     def _resolve_combat_end(self) -> dict:
         """Handle post-combat bookkeeping and transition to the next phase."""
+        replayed = self._advance_draw_order()
+        if replayed is not None:
+            return replayed
+
         combat = self._combat
         assert combat is not None
 

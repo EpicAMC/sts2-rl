@@ -222,15 +222,32 @@ public static class ManualCardSelection
     private static async Task<string?> RequestChoiceAsync(
         string stateJson, int optionCount, int minSelect, int maxSelect, CancellationToken ct)
     {
-        if (BridgeServer.Instance.IsClientConnected)
+        bool announced = false;
+        while (true)
         {
-            return await BridgeServer.Instance.SendStateAndWaitForActionAsync(
-                stateJson, AgentTimeout, ct);
-        }
+            ct.ThrowIfCancellationRequested();
+            if (BridgeServer.Instance.IsClientConnected)
+            {
+                return await BridgeServer.Instance.SendStateAndWaitForActionAsync(
+                    stateJson, AgentTimeout, ct);
+            }
 
-        Logger.Log("[ManualSelect] No agent connected");
-        string fallback = ChoiceJson(FallbackIndexes(optionCount, minSelect, maxSelect));
-        return await BridgeActionGate.HoldUntilCommitAsync(fallback, ct);
+            if (BridgeCombatAgent.UsesLocalFallback)
+            {
+                Logger.Log("[ManualSelect] No agent connected");
+                string fallback = ChoiceJson(FallbackIndexes(optionCount, minSelect, maxSelect));
+                return await BridgeActionGate.HoldUntilCommitAsync(fallback, ct);
+            }
+
+            if (!announced)
+            {
+                Logger.Log(
+                    $"[ManualSelect] {BridgeCombatAgent.Agent} needs the Python runner on 127.0.0.1:9002. Waiting.");
+                announced = true;
+            }
+            RlAutoSlayer.CurrentWatchdog?.Reset("Waiting for the Python combat runner");
+            await Task.Delay(500, ct);
+        }
     }
 
     private static async Task ApplyAsync(

@@ -8,7 +8,9 @@ Main loop:
 
 Combat and in-combat card menus go through ``CombatAgent``. With no model the
 runner plays at random and still answers a card menu with the first-card
-heuristic. ``--legacy-combat`` keeps the encode / mask / decode loop.
+heuristic. The bridge window can switch that agent with a ``set_combat_agent``
+message. ``--legacy-combat`` keeps the encode / mask / decode loop and ignores
+the menu.
 
 Usage:
   python -m sts2_env.bridge.agent_runner --model-path models/combat_ppo.zip
@@ -43,9 +45,15 @@ from sts2_env.bridge.protocol import (
     ActionType,
     BridgeAction,
     BridgeStateType,
+    COMBAT_AGENT_DEFAULT,
+    COMBAT_AGENT_MINIMUM_OVERBLOCK,
+    COMBAT_AGENT_MINIMUM_UNDERBLOCK,
+    COMBAT_AGENT_RANDOM,
+    COMBAT_AGENT_TRAINED,
     MSG_TYPE_ERROR,
     MSG_TYPE_GAME_STATE,
     MSG_TYPE_PONG,
+    MSG_TYPE_SET_COMBAT_AGENT,
     Phase,
 )
 from sts2_env.bridge.state_adapter import StateAdapter
@@ -157,6 +165,99 @@ class _NoModelCombatAgent:
         return self._random.act(decision)
 
 
+class _CombatAgentChoice:
+    """The combat agent selected by the bridge window.
+
+    ``default`` restores the agent ``run_agent`` started with. ``trained``
+    uses the zip from ``--model-path``. ``--legacy-combat`` leaves the encode
+    path in place.
+    """
+
+    def __init__(
+        self,
+        startup: CombatAgent | None,
+        startup_name: str,
+        *,
+        model_path: str | None,
+        deterministic: bool,
+        legacy: bool,
+    ) -> None:
+        self.agent = startup
+        self.name = startup_name
+        self._startup = startup
+        self._startup_name = startup_name
+        self._model_path = model_path
+        self._deterministic = deterministic
+        self._legacy = legacy
+        self._trained = startup if startup_name == "maskable_ppo" else None
+
+    def apply(self, choice: str) -> None:
+        if self._legacy:
+            if choice not in ("", COMBAT_AGENT_DEFAULT):
+                logger.warning(
+                    "Combat agent %s was ignored because --legacy-combat is set.",
+                    choice,
+                )
+            return
+        if choice in ("", COMBAT_AGENT_DEFAULT):
+            self.agent = self._startup
+            self.name = self._startup_name
+            logger.info("Combat decisions use the runner default (%s).", self.name)
+            return
+        if choice == COMBAT_AGENT_RANDOM:
+            self.agent = _NoModelCombatAgent()
+            self.name = "random"
+            logger.info("Combat decisions use RandomCombatAgent.")
+            return
+        if choice in (COMBAT_AGENT_MINIMUM_OVERBLOCK, COMBAT_AGENT_MINIMUM_UNDERBLOCK):
+            agent = _load_block_agent(choice)
+            if agent is None:
+                return
+            self.agent = agent
+            self.name = choice
+            logger.info("Combat decisions use %s.", choice)
+            return
+        if choice == COMBAT_AGENT_TRAINED:
+            trained = self._trained_agent()
+            if trained is None:
+                logger.warning(
+                    "Trained model was selected, but this runner was started without --model-path."
+                )
+                return
+            self.agent = trained
+            self.name = "maskable_ppo"
+            logger.info("Combat decisions use the trained model.")
+            return
+        logger.warning("Unknown combat agent %r. Staying on %s.", choice, self.name)
+
+    def _trained_agent(self) -> CombatAgent | None:
+        if self._trained is not None:
+            return self._trained
+        if not self._model_path:
+            return None
+        self._trained = _load_combat_agent(
+            self._model_path,
+            deterministic=self._deterministic,
+        )
+        return self._trained
+
+
+def _load_block_agent(choice: str) -> CombatAgent | None:
+    """Build one of the greedy block agents. A missing package leaves the current agent."""
+
+    try:
+        if choice == COMBAT_AGENT_MINIMUM_OVERBLOCK:
+            from agents.minimum_overblock_agent import MinimumOverblockAgent
+
+            return MinimumOverblockAgent()
+        from agents.minimum_underblock_agent import MinimumUnderblockAgent
+
+        return MinimumUnderblockAgent()
+    except ImportError:
+        logger.warning("Could not import the %s combat agent.", choice)
+        return None
+
+
 class _DecisionLog:
     """One ``decision_to_dict`` object per line, beside the replay trace.
 
@@ -217,6 +318,13 @@ def run_agent(
     else:
         agent = _NoModelCombatAgent()
         logger.info("Combat decisions use RandomCombatAgent.")
+    combat_agents = _CombatAgentChoice(
+        agent,
+        agent_name,
+        model_path=model_path,
+        deterministic=deterministic,
+        legacy=legacy_combat,
+    )
 
     decision_log: _DecisionLog | None = None
     if record_replay_path is not None:
@@ -271,6 +379,9 @@ def run_agent(
                     continue
 
                 msg_type = state.get("type", "")
+                if msg_type == MSG_TYPE_SET_COMBAT_AGENT:
+                    combat_agents.apply(str(state.get("agent") or ""))
+                    continue
                 phase = _phase_for_state(
                     state,
                     in_combat=in_combat,
@@ -328,16 +439,16 @@ def run_agent(
                         )
                         in_combat = True
                     else:
-                        if agent is None:
+                        if combat_agents.agent is None:
                             raise RuntimeError("combat agent was not loaded")
                         view = _run_combat_agent(
                             client,
                             state,
-                            agent,
+                            combat_agents.agent,
                             episode_id=episode_id,
                             base_state=base_state,
                             decision_index=decision_index,
-                            agent_name=agent_name,
+                            agent_name=combat_agents.name,
                             verbose=verbose,
                             decision_log=decision_log,
                         )

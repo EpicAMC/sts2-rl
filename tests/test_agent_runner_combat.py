@@ -11,7 +11,10 @@ import numpy as np
 from sts2_env.agents.actions import EndTurn, PlayCard
 from sts2_env.agents.policies.maskable_ppo import MaskablePPOCombatAgent
 from sts2_env.agents.record import decision_from_dict
+from agents.minimum_overblock_agent import MinimumOverblockAgent
+from agents.minimum_underblock_agent import MinimumUnderblockAgent
 from sts2_env.bridge.agent_runner import (
+    _CombatAgentChoice,
     _DecisionLog,
     _NoModelCombatAgent,
     _phase_for_state,
@@ -317,5 +320,132 @@ def test_agent_runner_does_not_import_the_ppo_agent_at_module_scope() -> None:
             modules.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             modules.append(node.module or "")
-    banned = ("sb3_contrib", "sts2_env.agents.policies.maskable_ppo")
+    banned = (
+        "sb3_contrib",
+        "sts2_env.agents.policies.maskable_ppo",
+        "agents",
+        "agents.minimum_overblock_agent",
+        "agents.minimum_underblock_agent",
+    )
     assert not any(module == item or module.startswith(item + ".") for module in modules for item in banned)
+
+
+def test_combat_agent_choice_switches_to_the_block_heuristics() -> None:
+    choice = _CombatAgentChoice(
+        _NoModelCombatAgent(),
+        "random",
+        model_path=None,
+        deterministic=True,
+        legacy=False,
+    )
+
+    choice.apply("minimum_overblock")
+    assert isinstance(choice.agent, MinimumOverblockAgent)
+    assert choice.name == "minimum_overblock"
+
+    choice.apply("minimum_underblock")
+    assert isinstance(choice.agent, MinimumUnderblockAgent)
+    assert choice.name == "minimum_underblock"
+
+    choice.apply("default")
+    assert isinstance(choice.agent, _NoModelCombatAgent)
+    assert choice.name == "random"
+
+    choice.apply("not-an-agent")
+    assert isinstance(choice.agent, _NoModelCombatAgent)
+    assert choice.name == "random"
+
+
+def test_trained_choice_without_a_model_keeps_the_current_agent() -> None:
+    choice = _CombatAgentChoice(
+        _NoModelCombatAgent(),
+        "random",
+        model_path=None,
+        deterministic=True,
+        legacy=False,
+    )
+    current = choice.agent
+
+    choice.apply("trained")
+
+    assert choice.agent is current
+    assert choice.name == "random"
+
+
+def test_legacy_combat_ignores_the_agent_menu() -> None:
+    startup = _NoModelCombatAgent()
+    choice = _CombatAgentChoice(
+        startup,
+        "random",
+        model_path=None,
+        deterministic=True,
+        legacy=True,
+    )
+
+    choice.apply("minimum_overblock")
+
+    assert choice.agent is startup
+    assert choice.name == "random"
+
+
+def test_menu_message_switches_the_live_combat_agent(monkeypatch) -> None:
+    seen: list[str] = []
+
+    def act(self, decision) -> EndTurn:
+        seen.append(type(self).__name__)
+        return EndTurn()
+
+    monkeypatch.setattr(MinimumOverblockAgent, "act", act)
+    client = _ScriptedClient(
+        [
+            {"type": "set_combat_agent", "agent": "minimum_overblock"},
+            _combat_payload(),
+            {"type": "set_combat_agent", "agent": "default"},
+            _combat_payload(),
+        ]
+    )
+    monkeypatch.setattr(
+        "sts2_env.bridge.agent_runner.STS2GameClient",
+        lambda *args, **kwargs: client,
+    )
+
+    run_agent(None)
+
+    assert seen == ["MinimumOverblockAgent"]
+    assert client.calls[0] == "end_turn"
+    assert len(client.calls) == 2
+
+
+class _ScriptedClient:
+    def __init__(self, messages: list[dict]) -> None:
+        self._messages = list(messages)
+        self.calls: list[str] = []
+
+    def __enter__(self) -> _ScriptedClient:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def receive_state(self) -> dict:
+        if self._messages:
+            return self._messages.pop(0)
+        raise KeyboardInterrupt
+
+    def end_turn(self) -> None:
+        self.calls.append("end_turn")
+
+    def play_card(self, card_index: int, target_index: int = -1) -> None:
+        self.calls.append("play_card")
+
+    def use_potion(self, slot: int, target_index: int = -1) -> None:
+        self.calls.append("use_potion")
+
+    def choose(self, index: int) -> None:
+        self.calls.append("choose")
+
+    def choose_many(self, indexes: list[int]) -> None:
+        self.calls.append("choose_many")
+
+    def skip(self) -> None:
+        self.calls.append("skip")

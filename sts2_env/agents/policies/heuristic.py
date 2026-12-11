@@ -1,15 +1,23 @@
 """Small combat heuristic.
 
 On a card menu, return ``SelectCards`` of the first ``min_select`` refs when
-that action is legal (the bridge reply). Otherwise return the first legal
-``SelectCards``, which is one simulator toggle. Outside a menu, play the first
+that action is legal (the bridge reply). Otherwise the simulator menu is
+answered one toggle at a time: confirm once ``min_select`` cards are selected,
+else toggle on the first unselected card. Outside a menu, play the first
 attack whose base damage covers the target's HP and block, else the first
 legal card, else end the turn.
 """
 
 from __future__ import annotations
 
-from sts2_env.agents.actions import CombatAction, EndTurn, PlayCard, SelectCards, SkipSelection
+from sts2_env.agents.actions import (
+    CombatAction,
+    ConfirmSelection,
+    EndTurn,
+    PlayCard,
+    SelectCards,
+    SkipSelection,
+)
 from sts2_env.agents.decision import CombatDecision
 from sts2_env.agents.view import CardView, ChoiceView, CombatView, CreatureView
 
@@ -38,11 +46,22 @@ class HeuristicCombatAgent:
                     return row.action
         count = max(choice.min_select, 0)
         wanted = SelectCards(card_refs=tuple(card.ref for card in choice.cards[:count]))
+        selected = set(choice.selected)
+        # A one-ref SelectCards on an already selected card toggles it back off.
+        if not selected.intersection(wanted.card_refs):
+            for row in decision.legal_actions:
+                if row.action == wanted:
+                    return row.action
+        if selected and len(selected) >= choice.min_select:
+            for row in decision.legal_actions:
+                if isinstance(row.action, ConfirmSelection):
+                    return row.action
         for row in decision.legal_actions:
-            if row.action == wanted:
-                return row.action
+            action = row.action
+            if isinstance(action, SelectCards) and not selected.intersection(action.card_refs):
+                return action
         for row in decision.legal_actions:
-            if isinstance(row.action, SelectCards):
+            if isinstance(row.action, ConfirmSelection):
                 return row.action
         if not decision.legal_actions:
             raise ValueError("no legal combat actions")

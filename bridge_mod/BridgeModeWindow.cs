@@ -21,8 +21,23 @@ public partial class BridgeModeWindow : Window
     private static readonly Color ComputeDimColor = new(0.45f, 0.28f, 0.05f);
     private static readonly Color ComputeBrightColor = new(1f, 0.75f, 0.16f);
 
+    private static readonly (string Label, string Id)[] CombatAgents =
+    {
+        ("Runner default", BridgeCombatAgent.Default),
+        ("Random", BridgeCombatAgent.Random),
+        ("Minimum overblock", BridgeCombatAgent.MinimumOverblock),
+        ("Minimum underblock", BridgeCombatAgent.MinimumUnderblock),
+        ("Trained model", BridgeCombatAgent.Trained),
+    };
+
+    private PanelContainer? _panel;
     private ButtonGroup? _modes;
     private Label? _hint;
+    private Button? _agentToggle;
+    private Label? _agentName;
+    private Label? _agentMark;
+    private VBoxContainer? _agentList;
+    private Label? _agentHint;
     private ColorRect? _blinker;
     private bool _dragging;
     private bool _acceptInput;
@@ -39,8 +54,8 @@ public partial class BridgeModeWindow : Window
         Transient = false;
         PopupWindow = false;
         ProcessMode = ProcessModeEnum.Always;
-        MinSize = new Vector2I(360, 220);
-        Size = new Vector2I(390, 248);
+        MinSize = new Vector2I(390, 220);
+        Size = new Vector2I(420, 300);
         CloseRequested += () => Callable.From(Show).CallDeferred();
 
         BuildUi();
@@ -103,10 +118,11 @@ public partial class BridgeModeWindow : Window
         titleStyle.ContentMarginRight = 8;
         titleStyle.ContentMarginBottom = 4;
 
-        var panel = new PanelContainer();
-        panel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        panel.AddThemeStyleboxOverride("panel", backdrop);
-        AddChild(panel);
+        _panel = new PanelContainer();
+        _panel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        _panel.AddThemeStyleboxOverride("panel", backdrop);
+        AddChild(_panel);
+        PanelContainer panel = _panel;
 
         var box = new VBoxContainer();
         box.AddThemeConstantOverride("separation", 6);
@@ -163,7 +179,196 @@ public partial class BridgeModeWindow : Window
         spaceHint.AddThemeColorOverride("font_color", HintColor);
         spaceHint.AddThemeFontSizeOverride("font_size", 12);
         box.AddChild(spaceHint);
+        AddCombatAgentPicker(box);
+        FitToContents();
         Callable.From(() => _acceptInput = true).CallDeferred();
+        Callable.From(FitToContents).CallDeferred();
+    }
+
+    private void FitToContents()
+    {
+        if (_panel == null)
+        {
+            return;
+        }
+
+        Vector2 contents = _panel.GetCombinedMinimumSize();
+        if (contents.Y < 40)
+        {
+            return;
+        }
+
+        var next = new Vector2I(
+            Mathf.Max(420, Mathf.CeilToInt(contents.X)),
+            Mathf.CeilToInt(contents.Y));
+        MinSize = next;
+        Size = next;
+    }
+
+    private void AddCombatAgentPicker(VBoxContainer box)
+    {
+        var label = new Label { Text = "Combat agent" };
+        label.AddThemeColorOverride("font_color", TitleTextColor);
+        label.AddThemeFontSizeOverride("font_size", 13);
+        box.AddChild(label);
+
+        _agentToggle = new Button
+        {
+            Text = "",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 28),
+            Alignment = HorizontalAlignment.Left,
+        };
+        StyleAgentToggle(_agentToggle);
+        _agentToggle.Pressed += ToggleAgentList;
+        box.AddChild(_agentToggle);
+
+        var header = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        header.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        header.OffsetLeft = 8;
+        header.OffsetTop = 2;
+        header.OffsetRight = -8;
+        header.OffsetBottom = -2;
+        _agentToggle.AddChild(header);
+
+        _agentName = new Label
+        {
+            Text = CombatAgents[0].Label,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        _agentName.AddThemeColorOverride("font_color", TextColor);
+        _agentName.AddThemeFontSizeOverride("font_size", 14);
+        header.AddChild(_agentName);
+
+        _agentMark = new Label
+        {
+            Text = "v",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _agentMark.AddThemeColorOverride("font_color", HintColor);
+        _agentMark.AddThemeFontSizeOverride("font_size", 14);
+        header.AddChild(_agentMark);
+
+        _agentList = new VBoxContainer { Visible = false };
+        _agentList.AddThemeConstantOverride("separation", 2);
+        var agents = new ButtonGroup { AllowUnpress = false };
+        for (int i = 0; i < CombatAgents.Length; i++)
+        {
+            int index = i;
+            var choice = new CheckBox
+            {
+                Text = CombatAgents[i].Label,
+                ButtonGroup = agents,
+                ButtonPressed = i == 0,
+            };
+            choice.AddThemeColorOverride("font_color", TextColor);
+            choice.AddThemeColorOverride("font_hover_color", Colors.White);
+            choice.AddThemeColorOverride("font_pressed_color", TitleTextColor);
+            choice.AddThemeFontSizeOverride("font_size", 14);
+            choice.Toggled += pressed =>
+            {
+                if (!_acceptInput || !pressed)
+                {
+                    return;
+                }
+                SelectCombatAgent(index);
+            };
+            _agentList.AddChild(choice);
+        }
+        box.AddChild(_agentList);
+
+        _agentHint = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = AgentHint(BridgeCombatAgent.Default),
+        };
+        _agentHint.AddThemeColorOverride("font_color", HintColor);
+        _agentHint.AddThemeFontSizeOverride("font_size", 12);
+        box.AddChild(_agentHint);
+    }
+
+    private static void StyleAgentToggle(Button button)
+    {
+        var normal = new StyleBoxFlat();
+        normal.BgColor = TitleColor;
+        normal.SetCornerRadiusAll(4);
+        normal.ContentMarginLeft = 8;
+        normal.ContentMarginTop = 4;
+        normal.ContentMarginRight = 8;
+        normal.ContentMarginBottom = 4;
+        var hover = new StyleBoxFlat();
+        hover.BgColor = new Color(0.18f, 0.24f, 0.34f);
+        hover.SetCornerRadiusAll(4);
+        hover.ContentMarginLeft = 8;
+        hover.ContentMarginTop = 4;
+        hover.ContentMarginRight = 8;
+        hover.ContentMarginBottom = 4;
+        button.AddThemeStyleboxOverride("normal", normal);
+        button.AddThemeStyleboxOverride("hover", hover);
+        button.AddThemeStyleboxOverride("pressed", hover);
+        button.AddThemeStyleboxOverride("focus", normal);
+    }
+
+    private void ToggleAgentList()
+    {
+        if (_agentList == null)
+        {
+            return;
+        }
+
+        _agentList.Visible = !_agentList.Visible;
+        if (_agentMark != null)
+        {
+            _agentMark.Text = _agentList.Visible ? "^" : "v";
+        }
+        FitToContents();
+    }
+
+    private void SelectCombatAgent(int index)
+    {
+        if (index < 0 || index >= CombatAgents.Length)
+        {
+            return;
+        }
+
+        string id = CombatAgents[index].Id;
+        BridgeCombatAgent.Agent = id;
+        if (_agentName != null)
+        {
+            _agentName.Text = CombatAgents[index].Label;
+        }
+        if (_agentHint != null)
+        {
+            _agentHint.Text = AgentHint(id);
+        }
+        if (_agentList != null)
+        {
+            _agentList.Visible = false;
+        }
+        if (_agentMark != null)
+        {
+            _agentMark.Text = "v";
+        }
+        Logger.Log($"[BridgeMode] Combat agent {id}");
+        FitToContents();
+    }
+
+    private static string AgentHint(string id)
+    {
+        return id switch
+        {
+            BridgeCombatAgent.Random =>
+                "Uniform legal plays. A card menu takes the first required cards.",
+            BridgeCombatAgent.MinimumOverblock =>
+                "Blocks only while more than half of that block prevents damage, then attacks.",
+            BridgeCombatAgent.MinimumUnderblock =>
+                "Blocks while any of it prevents damage, then attacks.",
+            BridgeCombatAgent.Trained =>
+                "Uses the zip this runner was started with.",
+            _ =>
+                "Keeps the agent the runner started with.",
+        };
     }
 
     private void AddManualChoice(VBoxContainer box)
@@ -252,6 +457,7 @@ public partial class BridgeModeWindow : Window
             {
                 _hint.Text = HintFor(mode);
             }
+            FitToContents();
             Logger.Log($"[BridgeMode] Selected {mode}");
         };
         return choice;

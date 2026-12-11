@@ -99,6 +99,25 @@ public class BridgeServer
         SendStateInternal(stateJson);
     }
 
+    /// <summary>
+    /// Tell the connected runner which combat agent to use.
+    /// This line is not a request and does not complete a pending action.
+    /// </summary>
+    public void SendCombatAgent(string agentId)
+    {
+        string json = JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["type"] = "set_combat_agent",
+            ["agent"] = agentId,
+        });
+        if (!SendStateInternal(json))
+        {
+            Logger.Log($"[BridgeServer] Combat agent is {agentId}; no client is connected.");
+            return;
+        }
+        Logger.Log($"[BridgeServer] Combat agent set to {agentId}");
+    }
+
     private bool SendStateInternal(string stateJson)
     {
         lock (_lock)
@@ -280,6 +299,7 @@ public class BridgeServer
                     _readRemainder = "";
                 }
 
+                BridgeCombatAgent.Publish();
                 await HandleClientAsync(ct);
             }
             catch (OperationCanceledException)

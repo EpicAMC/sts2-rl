@@ -138,6 +138,16 @@
     }
     .enemy-row.dead { opacity: .55; }
     .intent { color: var(--danger); font-weight: 700; }
+    .powers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .power {
+      padding: 1px 7px;
+      border-radius: 10px;
+      font-size: 12px;
+      border: 1px solid var(--line);
+    }
+    .power.buff { color: #2e7d32; border-color: #2e7d32; }
+    .power.debuff { color: var(--danger); border-color: var(--danger); }
+    .enemy-main { display: flex; flex-direction: column; gap: 2px; }
     .muted { color: var(--muted); }
     .hand, .items, .sections, .paths {
       display: grid;
@@ -226,9 +236,9 @@
 <body>
   <div class="app">
     <aside class="side">
-      <h1>STS2 Full Run</h1>
+      <h1 id="appTitle">STS2 Full Run</h1>
       <div class="meta" id="summary"></div>
-      <div class="new-run">
+      <div class="new-run" id="newRunBox">
         <select id="character">
           <option>Ironclad</option>
           <option>Silent</option>
@@ -287,7 +297,18 @@
 
     function render(state) {
       $("character").value = state.character;
-      $("summary").innerHTML = [
+      const collection = state.collection;
+      $("appTitle").textContent = collection ? "STS2 Combat Collection" : "STS2 Full Run";
+      document.title = $("appTitle").textContent;
+      $("newRunBox").style.display = collection ? "none" : "";
+      const summaryRows = collection ? [
+        ["Fights done", `${collection.fights_completed} (${collection.wins} won)`],
+        ["Encounter", collection.encounter],
+        ["Pool", `${collection.pool} / ${collection.region}`],
+        ["HP", state.hp],
+        ["Deck", state.deck_size],
+        ["Fight seed", state.seed],
+      ] : [
         ["Character", state.character],
         ["Seed", state.seed],
         ["Act", state.act],
@@ -295,7 +316,8 @@
         ["HP", state.hp],
         ["Gold", state.gold],
         ["Deck", state.deck_size],
-      ].map(([k, v]) => `<div class="stat"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
+      ];
+      $("summary").innerHTML = summaryRows.map(([k, v]) => `<div class="stat"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
       $("last").textContent = state.last_description || (state.is_over ? (state.player_won ? "You win." : "You died.") : "Choose an action.");
       $("phase").textContent = state.phase_label;
       $("screenTitle").textContent = state.screen.title;
@@ -328,14 +350,29 @@
       return "";
     }
 
+    function renderPowers(powers) {
+      if (!powers || !powers.length) return "";
+      const chips = powers.map((power) => {
+        const amount = power.amount ? ` ${escapeHtml(power.amount)}` : "";
+        return `<span class="power ${power.type === "debuff" ? "debuff" : "buff"}">${escapeHtml(power.name)}${amount}</span>`;
+      }).join("");
+      return `<div class="powers">${chips}</div>`;
+    }
+
     function renderCombat(screen) {
       const enemies = screen.enemies.map((enemy) => `
         <div class="enemy-row ${enemy.alive ? "" : "dead"}">
-          <strong>[${enemy.index}] ${escapeHtml(enemy.name)}</strong>
+          <div class="enemy-main">
+            <strong>[${enemy.index}] ${escapeHtml(enemy.name)}</strong>
+            ${renderPowers(enemy.powers)}
+          </div>
           <span>HP ${escapeHtml(enemy.hp)} · Block ${escapeHtml(enemy.block)}</span>
           <span class="intent">${escapeHtml(enemy.intent)}</span>
         </div>
       `).join("");
+      const incoming = screen.player.incoming
+        ? `<div class="intent">Incoming ${escapeHtml(screen.player.incoming)} · after Block ${escapeHtml(screen.player.projected_hp_loss)} HP loss</div>`
+        : "";
       const hand = screen.hand.map((card) => `
         <div class="card-row">
           <span>${card.playable ? "●" : "○"} [${card.index}] ${escapeHtml(card.name)}</span>
@@ -351,9 +388,13 @@
       const endTurn = screen.end_turn_action_index === null || screen.end_turn_action_index === undefined
         ? ""
         : `<button data-action="${screen.end_turn_action_index}">End turn</button>`;
+      const drawOrder = screen.draw_order
+        ? `<div class="section"><h3>${escapeHtml(screen.draw_order)}</h3></div>`
+        : "";
       return `
         <div class="combat-grid">
-          <div class="section"><h3>Player</h3><div>HP ${escapeHtml(screen.player.hp)} · Block ${escapeHtml(screen.player.block)} · Energy ${escapeHtml(screen.energy)}</div>${endTurn}</div>
+          ${drawOrder}
+          <div class="section"><h3>Player</h3><div>HP ${escapeHtml(screen.player.hp)} · Block ${escapeHtml(screen.player.block)} · Energy ${escapeHtml(screen.energy)}</div>${renderPowers(screen.player.powers)}${incoming}${endTurn}</div>
           <div class="section"><h3>Enemies</h3><div class="items">${enemies}</div></div>
           <div class="section"><h3>Hand</h3><div class="hand">${hand}</div></div>
           ${potions ? `<div class="section"><h3>Potions</h3><div class="items">${potions}</div></div>` : ""}

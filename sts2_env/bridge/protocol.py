@@ -26,6 +26,15 @@ DEFAULT_PORT = 9002
 MSG_TYPE_GAME_STATE = "game_state"
 MSG_TYPE_ERROR = "error"
 MSG_TYPE_PONG = "pong"
+MSG_TYPE_SET_COMBAT_AGENT = "set_combat_agent"
+
+# Ids the bridge mode window sends in a set_combat_agent message.
+# "default" keeps the agent the runner started with.
+COMBAT_AGENT_DEFAULT = "default"
+COMBAT_AGENT_RANDOM = "random"
+COMBAT_AGENT_MINIMUM_OVERBLOCK = "minimum_overblock"
+COMBAT_AGENT_MINIMUM_UNDERBLOCK = "minimum_underblock"
+COMBAT_AGENT_TRAINED = "trained"
 
 
 class BridgeStateType:

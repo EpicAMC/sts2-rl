@@ -1,19 +1,29 @@
 """Greedy combat agent that blocks incoming damage before it spends on attacks.
 
-Each ``act`` call looks at the current decision only. The caller applies the
-returned action and calls ``act`` again. There is no turn plan.
+Each ``act`` call returns one action. The caller applies it and calls ``act``
+again. Block and damage are scored from the current view.
 
-Defensive step: while the current attacks would still remove HP, and a play or
-potion would prevent some of that HP loss, play the one with the highest block
-efficiency. Block efficiency is prevented damage per energy. A zero-cost action
-uses the prevented damage itself. Stop when incoming damage is fully prevented,
-no defensive action still reduces it, or the host offers no further defensive
-play the remaining energy can afford.
+Ending the fight comes first. A short search of the remaining plays and
+potions asks whether this turn can drop every enemy to 0 HP. The first step
+of such a line is always played, and that step aims at the lowest-HP enemy
+when a line from that enemy exists.
+
+Defensive step: play the legal action with the highest block efficiency that
+still prevents damage. Block efficiency is prevented damage per energy. A
+zero-cost action uses the prevented damage itself. Killing an enemy counts as
+block equal to the attack that enemy will no longer play. A power that pays
+off when cards are played counts as half the extra block those cards still in
+the deck would gain, and a power that pays off each turn counts as its block
+times the turns the current damage rate needs to finish the enemies' HP.
+That estimate stays after the current hit is covered, so the power is still
+played. A block card is not. Targeted plays aim at the lowest-HP enemy. Stop
+when no defensive action still reduces damage, or the host offers no further
+defensive play the remaining energy can afford.
 
 Offensive step: play the legal action with the highest damage efficiency.
-Damage includes the hit, poison that would land, and cards the action adds to
-hand, each valued once against the current fight. When nothing deals damage,
-end the turn.
+Damage includes the hit, poison that would land, cards the action adds to
+hand, and the same power estimate as damage. Targeted plays aim at the
+lowest-HP enemy. When nothing deals damage, end the turn.
 
 ``randomness_coefficient`` is the chance that the chosen action is replaced by
 a uniform draw from the host's legal rows, including End Turn when it is legal.

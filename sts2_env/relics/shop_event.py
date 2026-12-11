@@ -735,6 +735,7 @@ class Toolbox(RelicInstance):
         ids = eligible_registered_cards(
             card_pool=CardPoolId.COLORLESS,
             generation_context="combat",
+            is_multiplayer=combat.is_multiplayer,
         )
         cards = create_cards_from_ids(ids, combat.combat_card_generation_rng, self.CARDS, distinct=True)
         if not cards:
@@ -1389,6 +1390,7 @@ class ChoicesParadox(RelicInstance):
             combat.combat_card_generation_rng,
             self.CARDS,
             generation_context="combat",
+            is_multiplayer=combat.is_multiplayer,
         )
         if not cards:
             return
@@ -3255,8 +3257,13 @@ class ScrollBoxes(RelicInstance):
     def can_generate_bundles(owner: Creature) -> bool:
         from sts2_env.cards.factory import eligible_character_cards
 
-        common_cards = eligible_character_cards(owner.character_id, rarity="common", generation_context="combat")
-        uncommon_cards = eligible_character_cards(owner.character_id, rarity="uncommon", generation_context="combat")
+        multiplayer = len(owner.run_state.players) > 1
+        common_cards = eligible_character_cards(
+            owner.character_id, rarity="common", generation_context="combat", is_multiplayer=multiplayer
+        )
+        uncommon_cards = eligible_character_cards(
+            owner.character_id, rarity="uncommon", generation_context="combat", is_multiplayer=multiplayer
+        )
         return (
             len(common_cards) >= ScrollBoxes.COMMON_CARDS_NEEDED
             and len(uncommon_cards) >= ScrollBoxes.UNCOMMON_CARDS_NEEDED

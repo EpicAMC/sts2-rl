@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 import sts2_env.events  # noqa: F401
 import sts2_env.potions.effects  # noqa: F401
 
+from sts2_env.agents.adapters import decision_from_combat
 from sts2_env.cli.play_run import (
     CHARACTERS,
     DEFAULT_CHARACTER_INDEX,
@@ -27,8 +28,13 @@ from sts2_env.cli.play_run import (
     display_name,
     display_text,
 )
+from sts2_env.collection.click import combat_action_from_click, is_logged_combat_action
+from sts2_env.collection.encounters import describe_setup
+from sts2_env.collection.fight import DRAW_ORDERS_PER_FIGHT, snapshot_deck, summary_for_combat
+from sts2_env.collection.log import SOURCE_HUMAN, CombatLogger, default_log_path, new_episode_id
 from sts2_env.core.combat import CombatState
-from sts2_env.core.enums import PotionTargetType, TargetType
+from sts2_env.core.enums import PotionTargetType, PowerType, TargetType, ValueProp
+from sts2_env.core.hooks import modify_damage
 from sts2_env.core.rng import INT_MAX
 from sts2_env.run.reward_objects import CardBundlesReward, CardReward, PotionReward, RelicReward
 from sts2_env.run.run_manager import RunManager
@@ -38,6 +44,7 @@ from sts2_env.run.shop import is_shop_entry_available
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+DEFAULT_RECORD_PATH = default_log_path(SOURCE_HUMAN)
 STATE_SESSION_ID = "default"
 START_PHASE = "START"
 START_PHASE_LABEL = "Start"
@@ -46,13 +53,39 @@ START_NOTICE = "Ready to start."
 
 
 class RunSession:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        record_path: str | Path | None = None,
+        source: str = SOURCE_HUMAN,
+    ) -> None:
         self.lock = threading.Lock()
         self.mgr: RunManager | None = None
         self.seed: int | None = None
         self.character = CHARACTERS[DEFAULT_CHARACTER_INDEX]
         self.ascension = 0
         self.last_description = ""
+        self.logger = CombatLogger(record_path, source=source)
+        self.episode_id: str | None = None
+        self._logged_combat_id: int | None = None
+        self._episode_consumed = False
+        self._summary_written = False
+        self._combat_started_hp: int | None = None
+        self._combat_deck: tuple[tuple[str, bool], ...] = ()
+        self._encounter_name = "unknown"
+        self._encounter_pool = "unknown"
+        self._encounter_region = ""
+
+    def _reset_logging_state(self) -> None:
+        self.episode_id = new_episode_id()
+        self._logged_combat_id = None
+        self._episode_consumed = False
+        self._summary_written = False
+        self._combat_started_hp = None
+        self._combat_deck = ()
+        self._encounter_name = "unknown"
+        self._encounter_pool = "unknown"
+        self._encounter_region = ""
 
     def start(self, *, character: str, seed: int | None, ascension: int = 0, skip_neow: bool = False) -> dict:
         with self.lock:
@@ -60,12 +93,14 @@ class RunSession:
             self.character = character if character in CHARACTERS else CHARACTERS[DEFAULT_CHARACTER_INDEX]
             self.ascension = ascension
             self.last_description = ""
+            self._reset_logging_state()
             self.mgr = RunManager(
                 seed=self.seed,
                 character_id=self.character,
                 ascension_level=self.ascension,
                 start_with_neow=not skip_neow,
             )
+            self.mgr.draw_orders_per_fight = DRAW_ORDERS_PER_FIGHT
             return self.state()
 
     def take_action(self, action_index: int) -> dict:
@@ -78,9 +113,78 @@ class RunSession:
             if action_index < 0 or action_index >= len(actions):
                 self.last_description = "Invalid action."
                 return self.state()
-            result = mgr.take_action(actions[action_index])
+            clicked = actions[action_index]
+            combat = mgr.get_combat_state()
+            fight_id = mgr._draw_fight_id
+            draw_index = mgr._draw_order_index
+            decision, chosen = self._decision_for_click(mgr, clicked, combat)
+            result = mgr.take_action(clicked)
             self.last_description = result.get("description", "")
+            applied = result.get("success", True)
+            if decision is not None and chosen is not None and applied:
+                self.logger.record_decision(decision, chosen)
+            if combat is not None and combat.is_over:
+                self._write_summary(combat, fight_id=fight_id, draw_index=draw_index)
             return self.state()
+
+    def _decision_for_click(self, mgr: RunManager, clicked: dict, combat: CombatState | None):
+        if mgr.phase != RunManager.PHASE_COMBAT or combat is None or combat.is_over:
+            return None, None
+        if not is_logged_combat_action(clicked):
+            return None, None
+        self._begin_combat_episode(mgr, combat)
+        decision = decision_from_combat(
+            combat,
+            episode_id=self.episode_id,
+            player_id=mgr._selected_combat_player_id,
+        )
+        chosen = combat_action_from_click(decision, clicked, combat)
+        if chosen is None:
+            raise ValueError(f"combat click did not match a legal action: {clicked!r}")
+        return decision, chosen
+
+    def _begin_combat_episode(self, mgr: RunManager, combat: CombatState) -> None:
+        token = id(combat)
+        if token == self._logged_combat_id:
+            return
+        if self._episode_consumed or self.episode_id is None:
+            self.episode_id = new_episode_id()
+        self._episode_consumed = True
+        self._logged_combat_id = token
+        self._summary_written = False
+        assert self.episode_id is not None
+        self.logger.begin_episode(self.episode_id)
+        self._combat_started_hp = int(combat.player.current_hp)
+        self._combat_deck = snapshot_deck(combat)
+        setup_name = getattr(mgr, "_combat_encounter_name", "") or ""
+        encounter, pool, region = describe_setup(setup_name)
+        if encounter == "unknown":
+            names = [enemy.monster_id for enemy in combat.enemies if enemy.monster_id]
+            if names:
+                encounter = "+".join(str(name) for name in names)
+        self._encounter_name = encounter
+        self._encounter_pool = pool
+        self._encounter_region = region
+
+    def _write_summary(self, combat: CombatState, *, fight_id: str = "", draw_index: int = 0) -> None:
+        if self._summary_written or self._logged_combat_id != id(combat):
+            return
+        if self.episode_id is None or self._combat_started_hp is None:
+            return
+        summary = summary_for_combat(
+            combat,
+            episode_id=self.episode_id,
+            source=self.logger.source,
+            encounter=self._encounter_name,
+            encounter_pool=self._encounter_pool,
+            starting_hp=self._combat_started_hp,
+            region=self._encounter_region,
+            deck=self._combat_deck,
+            fight_id=fight_id,
+            draw_index=draw_index,
+        )
+        self.logger.record_combat_summary(summary)
+        self._summary_written = True
 
     def state(self) -> dict:
         if self.mgr is None:
@@ -171,7 +275,7 @@ def _screen(mgr: RunManager, actions: list[dict[str, Any]], combat: CombatState 
     if any(action.get("action") in {"choose", "confirm_choice"} for action in actions):
         return _choice_screen(actions)
     if combat is not None:
-        return _combat_screen(combat, actions)
+        return _combat_screen(combat, actions, draw_order=_draw_order_note(mgr))
     phase = mgr.phase
     if phase == RunManager.PHASE_MAP_CHOICE:
         return _map_screen(mgr, actions)
@@ -230,31 +334,54 @@ def _choice_screen(actions: list[dict[str, Any]]) -> dict:
     }
 
 
-def _combat_screen(combat: CombatState, actions: list[dict[str, Any]]) -> dict:
+def _draw_order_note(mgr: RunManager) -> str | None:
+    replay = mgr._draw_replay
+    if replay is None or replay.get("snapshot") is None or mgr.draw_orders_per_fight <= 1:
+        return None
+    label = f"Draw {mgr._draw_order_index + 1} of {mgr.draw_orders_per_fight}"
+    if mgr._draw_order_index == 0:
+        return label
+    return f"{label}. Same fight and deck, new shuffle."
+
+
+def _combat_screen(
+    combat: CombatState,
+    actions: list[dict[str, Any]],
+    *,
+    draw_order: str | None = None,
+) -> dict:
     player = combat.primary_player
     end_turn_action_index = _find_action_index(actions, action="end_turn")
     enemies = []
+    incoming_total = 0
     for index, enemy in enumerate(combat.enemies):
         ai = combat.enemy_ais.get(enemy.combat_id)
+        attack = _incoming_attack(combat, enemy, ai, player) if enemy.is_alive else None
+        if attack is not None:
+            incoming_total += attack["total"]
         enemies.append({
             "index": index,
             "name": display_name(enemy.monster_id),
             "hp": f"{enemy.current_hp}/{enemy.max_hp}",
             "block": enemy.block,
-            "intent": describe_enemy_intents(ai),
+            "intent": _intent_text(ai, attack),
+            "attack": attack,
             "alive": enemy.is_alive,
-            "powers": [str(power) for power in enemy.powers.values()],
+            "powers": _power_entries(enemy),
         })
     return {
         "type": "combat",
         "title": "Combat",
+        "draw_order": draw_order,
         "round": combat.round_number,
         "energy": combat.energy,
         "end_turn_action_index": end_turn_action_index,
         "player": {
             "hp": f"{player.current_hp}/{player.max_hp}",
             "block": player.block,
-            "powers": [str(power) for power in player.powers.values()],
+            "powers": _power_entries(player),
+            "incoming": incoming_total,
+            "projected_hp_loss": max(0, incoming_total - player.block),
         },
         "enemies": enemies,
         "hand": [
@@ -283,6 +410,62 @@ def _combat_screen(combat: CombatState, actions: list[dict[str, Any]]) -> dict:
             "exhaust": len(combat.exhaust_pile),
         },
     }
+
+
+def _power_entries(creature: Any) -> list[dict[str, Any]]:
+    """Buffs and debuffs on a creature, debuffs last."""
+    entries = []
+    for power in creature.powers.values():
+        amount = int(getattr(power, "amount", 0))
+        is_debuff = getattr(power, "power_type", None) == PowerType.DEBUFF or (
+            getattr(power, "power_type", None) == PowerType.BUFF
+            and getattr(power, "allow_negative", False)
+            and amount < 0
+        )
+        entries.append({
+            "name": display_name(getattr(power.power_id, "name", power.power_id)),
+            "amount": amount,
+            "type": "debuff" if is_debuff else "buff",
+        })
+    entries.sort(key=lambda entry: entry["type"] == "debuff")
+    return entries
+
+
+def _incoming_attack(combat: CombatState, enemy: Any, ai: Any, player: Any) -> dict[str, int] | None:
+    """Damage the enemy's shown attack deals to ``player`` after Strength, Weak, Vulnerable, and so on.
+
+    Uses ``modify_damage`` directly, the same pipeline ``calculate_damage``
+    runs for a monster move, without opening an attack context on the fight.
+    Block and Intangible are not applied.
+    """
+    move = getattr(ai, "current_move", None)
+    attacks = [intent for intent in getattr(move, "intents", []) if getattr(intent, "is_attack", False)]
+    if not attacks:
+        return None
+    base = 0
+    total = 0
+    hits = 0
+    for intent in attacks:
+        try:
+            modified = modify_damage(intent.damage, enemy, player, ValueProp.MOVE, combat)
+        except Exception:
+            modified = intent.damage
+        base += intent.damage * intent.hits
+        total += modified * intent.hits
+        hits += intent.hits
+    # per_hit is only meaningful when the move has one attack intent.
+    per_hit = total // hits if len(attacks) == 1 else 0
+    return {"base": base, "per_hit": per_hit, "hits": hits, "total": total}
+
+
+def _intent_text(ai: Any, attack: dict[str, int] | None) -> str:
+    text = describe_enemy_intents(ai)
+    if attack is None:
+        return text
+    hits = f"x{attack['hits']}" if attack["hits"] > 1 else ""
+    if attack["per_hit"]:
+        return f"{text} → {attack['per_hit']}{hits} dmg ({attack['total']} total)"
+    return f"{text} → {attack['total']} dmg"
 
 
 def _combat_card_actions(actions: list[dict[str, Any]], hand_index: int) -> list[dict[str, Any]]:
@@ -642,14 +825,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--open", action="store_true", help="Open the UI in the default browser.")
+    parser.add_argument(
+        "--record-path",
+        default=str(DEFAULT_RECORD_PATH),
+        help="JSONL file for schema-1 combat decisions and combat summaries.",
+    )
+    parser.add_argument("--no-record", action="store_true", help="Do not write combat records.")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    record_path = None if args.no_record else args.record_path
+    PlayRunHandler.session = RunSession(record_path=record_path, source=SOURCE_HUMAN)
     server = make_server(args.host, args.port)
     url = f"http://{args.host}:{args.port}/"
     print(f"Serving STS2 full-run web UI at {url}")
+    if record_path:
+        print(f"Combat records append to {record_path}")
     if args.open:
         webbrowser.open(url)
     try:
@@ -657,6 +850,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        PlayRunHandler.session.logger.close()
         server.server_close()
     return 0
 

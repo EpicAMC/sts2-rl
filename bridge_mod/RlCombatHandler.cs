@@ -9,7 +9,8 @@
 //   5. Executes the action using CardCmd.AutoPlay or PlayerCmd.EndTurn
 //   6. Loops until combat ends
 //
-// If the Python agent is not connected or times out, falls back to random play.
+// If the combat-agent list is still "default" and Python is not connected,
+// falls back to a random legal play. A named agent waits for the runner.
 
 using System;
 using System.Collections.Generic;
@@ -108,6 +109,7 @@ public class RlCombatHandler : IRoomHandler, IHandler
 
             int cardsPlayed = 0;
             bool turnEnded = false;
+            bool announcedRunnerWait = false;
 
             while (!turnEnded && cardsPlayed < 50 && CombatManager.Instance.IsInProgress)
             {
@@ -149,25 +151,50 @@ public class RlCombatHandler : IRoomHandler, IHandler
                         Logger.Log($"[RlCombat] Agent communication error: {ex.Message}");
                     }
                 }
-                else
+                else if (BridgeCombatAgent.UsesLocalFallback)
                 {
                     Logger.Log("[RlCombat] No agent connected");
                     responseJson = BuildRandomFallbackAction(player, random);
                     responseJson = await BridgeActionGate.HoldUntilCommitAsync(responseJson, ct);
                 }
+                else
+                {
+                    if (!announcedRunnerWait)
+                    {
+                        Logger.Log(
+                            $"[RlCombat] {BridgeCombatAgent.Agent} needs the Python runner on 127.0.0.1:9002. Waiting.");
+                        announcedRunnerWait = true;
+                    }
+                    RlAutoSlayer.CurrentWatchdog?.Reset("Waiting for the Python combat runner");
+                    await Task.Delay(500, ct);
+                    continue;
+                }
 
                 ct.ThrowIfCancellationRequested();
 
-                // Parse and execute the response, or fall back to random
+                // Parse and execute the response. A named agent does not play a random card.
                 if (responseJson != null)
                 {
+                    announcedRunnerWait = false;
                     turnEnded = await ExecuteAgentAction(
                         responseJson, player, random, ct);
                 }
-                else
+                else if (BridgeCombatAgent.UsesLocalFallback)
                 {
                     Logger.Log("[RlCombat] No agent response, falling back to random");
                     turnEnded = await PlayRandomFallback(player, random, ct);
+                }
+                else
+                {
+                    if (!announcedRunnerWait)
+                    {
+                        Logger.Log(
+                            $"[RlCombat] No response for {BridgeCombatAgent.Agent}. Waiting for the Python runner.");
+                        announcedRunnerWait = true;
+                    }
+                    RlAutoSlayer.CurrentWatchdog?.Reset("Waiting for the Python combat runner");
+                    await Task.Delay(500, ct);
+                    continue;
                 }
 
                 if (!turnEnded)
